@@ -1608,12 +1608,41 @@ async function submitGate(env, data, sid) {
     const hasUpload = collectOssKeys(data).some((k) => /^upload\//.test(k))
     const hasGithub = !!String(data.github || '').trim()
     if (!hasUpload && !hasGithub) {
-      return {
-        ok: false,
-        status: 403,
-        error:
-          '本站只受理「上传了安装包」或「填写了 GitHub 仓库」的投稿。' +
-          '只填外链的话，请直接到仓库提 Issue，或先把安装包上传到本站。',
+      // 2026-11-12 放宽：商业软件（网易云音乐、QQ、WPS 这类）既没有公开仓库，
+      // 也没有可上传的安装包，只能给官网下载页 / 应用商店。原先一律拒收，
+      // 用户填完一整张表才被打回（网易云音乐、QQ 都踩过），而「官网/商店」本身
+      // 就是站内接受的分发方式（见 downloadLink.ts 的 page / store）。
+      //
+      // 现在只要满足其一即放行：
+      //   ① 填了可辨认的官方来源（官网或 store 字段）；
+      //   ② downloads 里至少有一条「网址形态合法」的外链（http/https）。
+      // 仍然拦的是「什么来源都没交代」的空壳投稿 —— 那种合并进站内没有意义。
+      //
+      // ⚠️ 这里只做「有东西可审」的判断，不判断链接是否真能打开：
+      //    可达性由维护者在审核 Issue 时人工确认，服务端探测会拖慢提交且易误判。
+      const hasWebsite = !!String(data.website || '').trim()
+      const hasStore = !!String(data.store || '').trim()
+      const downloads = Array.isArray(data.downloads) ? data.downloads : []
+      const hasExternalLink = downloads.some((item) => {
+        const url = String((item && item.url) || '').trim()
+        if (!/^https?:\/\//i.test(url)) return false
+        try {
+          new URL(url)
+          return true
+        } catch {
+          return false
+        }
+      })
+
+      if (!hasWebsite && !hasStore && !hasExternalLink) {
+        return {
+          ok: false,
+          status: 403,
+          error:
+            '这条投稿没有任何来源：请至少填写「官方网站」或「应用商店链接」，' +
+            '并在下载项里给出一条下载地址（官网下载页 / 网盘 / 直链均可）。' +
+            '如果软件有公开仓库，填 GitHub 仓库会更方便审核。',
+        }
       }
     }
   }
