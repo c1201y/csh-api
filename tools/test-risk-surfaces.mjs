@@ -50,7 +50,7 @@ function evs(ip, n, extra = {}) {
     method: extra.method || 'GET',
     status: extra.status || 200,
     path: extra.path || '/',
-    ua: extra.ua || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0',
+    ua: extra.ua ?? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0',
     op: extra.op || '',
     result: extra.result || '',
     device: extra.device || '',
@@ -86,7 +86,7 @@ log('多线程分段下载不被封禁', clean.status === 200 && clean.data.acti
 const dlFail = await report('download', evs('198.18.1.3', 8, { status: 403, path: '/owner/repo/releases/download/v1.0/app.exe', ua: '' }))
 const dlRec = store.has(ipKey('198.18.1.3')) ? JSON.parse(store.get(ipKey('198.18.1.3'))) : null
 log('下载签名失败触发封禁', dlFail.status === 200 && dlFail.data.actions.length === 1 && !!dlRec && dlRec.src === 'download',
-  `actions=${JSON.stringify(dlFail.data.actions)}`)
+  `actions=${JSON.stringify(dlFail.data.actions)} tiers=${JSON.stringify(dlFail.data.tiers)}`)
 
 // ── 4. 镜像仓库探测封禁 ────────────────────────────────────────────
 const mirror = await report('mirror', evs('198.18.1.4', 6, { status: 404, path: '/owner/repo/.git/config', ua: 'curl/8.4.0' }))

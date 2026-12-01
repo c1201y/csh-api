@@ -18,7 +18,6 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { sigmoid, summarize, bestThreshold, highThreshold, metricsAt } from './risk-metrics.mjs';
-import { crawlerStaticEngine } from '../functions/api/crawler-guard.js';
 
 export const FEATURE_VERSION = 'risk-request-v3';
 export const DEFAULT_DIM = 4096;
@@ -401,13 +400,9 @@ export function labelOf(ev) {
   const badMethod = !['GET', 'HEAD', 'POST', 'OPTIONS', 'PUT', 'DELETE', 'PATCH'].includes(method);
   const normalUa = ua.cls.startsWith('browser') || ['curl', 'wget', 'python', 'go', 'java', 'node', 'git', 'pkg', 'container'].includes(ua.cls);
 
-  // 官方 IP 段验证过的搜索引擎蜘蛛是硬负样本；仅 UA 声称不算。
-  if (crawlerStaticEngine(ev.ip, headers['user-agent'] || headers['User-Agent'])) return 0;
   if (status === 444) return 1; // nginx 滥用断连
   if (ua.cls === 'scanner' || badMethod) return 1;
   if (suspiciousPath(path, ev.service) || suspiciousQuery(query)) return 1;
-  // 下载/OSS 的 401/403 是签名或 API Key 被拒；浏览器 UA 也不能当成正常流量。
-  if ((ev.service === 'download' || ev.service === 'oss') && (status === 401 || status === 403)) return 1;
   if (ev.service === 'oss' && ev.op === 'auth') return 1; // 无效 API KEY 探测
   if (ev.op === 'auth' && status === 401 && !normalUa) return 1;
   // 下载 200/206 意味着签名已通过；OSS 200 意味着密钥已通过。
@@ -479,7 +474,6 @@ export function eventFromLog(raw, hint = '') {
   }
   headers.host = String(raw.host || '');
   return {
-    id: String(raw.id || raw.request_id || ''),
     ts,
     service,
     method: raw.method || 'GET',
@@ -503,6 +497,41 @@ function clientIpOf(raw) {
 }
 
 const SELF_TEST_IPS = new Set(['1.168.23.29', '1.168.33.69', '112.9.107.88', '112.9.107.253']);
+
+// 人工复核标签（--labels file.jsonl）：文件里后写的规则优先；IP 级结论最后生效。
+// 行格式：{ip,label} | {ua,label} | {pathPrefix,label}；# 开头为注释。label=1 攻击，0 正常。
+const labelRules = [];
+let labelByIp = new Map();
+function loadLabels(file) {
+  labelRules.length = 0;
+  labelByIp = new Map();
+  if (!file) return;
+  const text = fs.readFileSync(file, 'utf8');
+  for (const line of text.split('\n')) {
+    const s = line.trim();
+    if (!s || s.startsWith('#')) continue;
+    let r;
+    try { r = JSON.parse(s); } catch { continue; }
+    const label = Number(r.label);
+    if (label !== 0 && label !== 1) continue;
+    if (r.ip) { labelByIp.set(String(r.ip), label); continue; }
+    if (r.ua) { labelRules.push({ ua: String(r.ua).toLowerCase(), label }); continue; }
+    if (r.pathPrefix) { labelRules.push({ path: String(r.pathPrefix), label }); continue; }
+  }
+}
+function labelOverride(ev) {
+  let y = null;
+  if (labelRules.length) {
+    const ua = String((ev.headers && ev.headers['user-agent']) || '').toLowerCase();
+    const p = String(ev.path || '');
+    for (const r of labelRules) {
+      if (r.ua && ua.includes(r.ua)) y = r.label;
+      if (r.path && p.startsWith(r.path)) y = r.label;
+    }
+  }
+  if (labelByIp.has(String(ev.ip || ''))) y = labelByIp.get(String(ev.ip));
+  return y;
+}
 
 function isPrivateIp(ip) {
   const s = String(ip || '');
@@ -820,16 +849,12 @@ function splitReal(samples) {
   return sorted.map((s, i) => ({ ...s, split: i < a ? 0 : i < b ? 1 : i < c ? 2 : 3 }));
 }
 
-async function loadReal(inputs, manualLabels = [], opts = {}) {
+async function loadReal(inputs) {
   const samples = [];
   const perFile = {};
-  const seen = new Set();
-  let manualHits = 0;
-  const oversampleOss = Math.max(1, Math.min(20, Number(opts.oversampleOss) || 3));
   for (const input of inputs) {
     for (const file of walkFiles(input)) {
       const hint = serviceHint(file);
-      if (!hint) continue;
       let n = 0;
       try {
         for await (const line of linesOf(file)) {
@@ -838,21 +863,14 @@ async function loadReal(inputs, manualLabels = [], opts = {}) {
           try { raw = JSON.parse(line); } catch { continue; }
           const e = eventFromLog(raw, hint);
           if (!e || isPrivateIp(e.ip)) continue;
-          // 同一请求可能同时出现在 site-events 与 requests.jsonl，按事件 ID 去重。
-          const dedupe = e.id ? `${e.service}|${e.id}` : `${e.service}|${e.ts}|${e.ip}|${e.path}|${e.status}`;
-          if (seen.has(dedupe)) continue;
-          seen.add(dedupe);
           // 自测/巡检流量不参与训练：用户本机渗透测试与 csh-check 健康检查。
           if (SELF_TEST_IPS.has(e.ip) || String(e.headers['user-agent'] || '').startsWith('csh-check')) continue;
-          const manual = manualLabelOf(e, manualLabels);
-          if (manual != null) manualHits++;
-          const y = manual != null ? manual : labelOf(e);
+          let y = labelOf(e);
+          const over = labelOverride(e);
+          if (over !== null) y = over;
           if (y == null) continue;
-          // OSS 401 在特征上与普通根路径请求高度重叠（状态码不进特征），少量样本容易被淹没；
-          // 只对人工/弱监督确认的攻击样本做过采样，提高这一面的召回。
-          const repeats = e.service === 'oss' && y === 1 ? oversampleOss : 1;
-          for (let r = 0; r < repeats; r++) samples.push({ ev: e, y, ts: e.ts, origin: 0 });
-          n += repeats;
+          samples.push({ ev: e, y, ts: e.ts, origin: 0 });
+          n++;
         }
       } catch (err) {
         console.error(`[warn] 读取失败 ${file}: ${err.message}`);
@@ -860,42 +878,7 @@ async function loadReal(inputs, manualLabels = [], opts = {}) {
       if (n) perFile[file] = (perFile[file] || 0) + n;
     }
   }
-  if (manualLabels.length) console.log(`人工标签命中 ${manualHits} 条（文件 ${manualLabels.length} 条规则）`);
   return { samples: splitReal(samples), perFile };
-}
-
-function loadManualLabels(file) {
-  if (!file) return [];
-  const rules = [];
-  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const text = line.trim();
-    if (!text || text.startsWith('#')) continue;
-    let rule;
-    try { rule = JSON.parse(text); } catch { continue; }
-    if (!rule || typeof rule !== 'object') continue;
-    if (rule.label !== 0 && rule.label !== 1) continue;
-    if (!rule.id && !rule.ip && !rule.path && !rule.pathPrefix && !rule.ua && !rule.service) continue;
-    rules.push(rule);
-  }
-  return rules;
-}
-
-/** 人工标签优先于弱监督标签；同一事件可被多条规则命中，后写的规则覆盖先写的。 */
-function manualLabelOf(ev, rules) {
-  let out = null;
-  for (const rule of rules) {
-    if (rule.id && String(ev.id || '') !== String(rule.id)) continue;
-    if (rule.ip && String(ev.ip || '') !== String(rule.ip)) continue;
-    if (rule.service && String(ev.service || '') !== String(rule.service)) continue;
-    if (rule.path && String(ev.path || '') !== String(rule.path)) continue;
-    if (rule.pathPrefix && !String(ev.path || '').startsWith(String(rule.pathPrefix))) continue;
-    if (rule.ua) {
-      const ua = String((ev.headers && ev.headers['user-agent']) || '').toLowerCase();
-      if (!ua.includes(String(rule.ua).toLowerCase())) continue;
-    }
-    out = rule.label;
-  }
-  return out;
 }
 
 function buildSynthetic(total, seed) {
@@ -1147,29 +1130,29 @@ function toFeatureMap(model, idxToToken) {
 
 export async function train({
   inputs,
-  labels = '',
   dim = DEFAULT_DIM,
   search = 48,
   bags = 8,
   synthetic = 120000,
   workers = os.availableParallelism ? os.availableParallelism() : os.cpus().length,
   realWeight = 2.5,
-  oversampleOss = 3,
   maxPerClass = 300000,
   minThreshold = 0.75,
   seed = 42,
   quick = false,
+  labels = '',
   log = console.log,
 } = {}) {
   const started = Date.now();
+  loadLabels(labels);
+  if (labelByIp.size || labelRules.length) log(`人工标签: IP ${labelByIp.size} 条 / UA+路径规则 ${labelRules.length} 条`);
   if (quick) {
     search = Math.min(search, 8);
     bags = Math.min(bags, 2);
     synthetic = Math.min(synthetic, 20000);
     workers = Math.min(workers, 2);
   }
-  const manualLabels = labels ? loadManualLabels(labels) : [];
-  const real = inputs && inputs.length ? await loadReal(inputs, manualLabels, { oversampleOss }) : { samples: [], perFile: {} };
+  const real = inputs && inputs.length ? await loadReal(inputs) : { samples: [], perFile: {} };
   const synth = synthetic > 0 ? buildSynthetic(synthetic, seed ^ 0x9e3779b9) : [];
   let samples = [...real.samples, ...synth];
   samples = capByClass(samples, maxPerClass);
@@ -1265,6 +1248,12 @@ export async function train({
   const realTest = evaluate(model, samples, 3, 0, baseT);
   const synthTest = evaluate(model, samples, 3, 1, baseT);
   const testHigh = evaluate(model, samples, 3, null, highT);
+  // 人工标签的 IP 同时出现在训练与测试里，直接算会高估泛化能力；这里单独给出“无人工标签”的真实测试集。
+  const weakTestSamples = samples.filter((s) => s.split === 3 && s.origin === 0 && labelOverride(s.ev) === null);
+  const realWeakTest = weakTestSamples.length
+    ? summarize(weakTestSamples.map((s) => scoreSample(model, s.vec)), weakTestSamples.map((s) => s.y), baseT)
+    : null;
+  if (realWeakTest) realWeakTest.n = weakTestSamples.length;
 
   const smoke = smokeSet();
   let hit = 0;
@@ -1300,6 +1289,7 @@ export async function train({
       valThreshold: valMetrics,
       test,
       realTest,
+      realWeakTest,
       synthTest,
       testAtHigh: testHigh,
       high: { threshold: highT, ...metricsAt(valScores, valLabels, highT) },
@@ -1323,20 +1313,19 @@ async function main() {
   const args = process.argv.slice(2);
   const opt = {
     dim: DEFAULT_DIM, search: 48, bags: 8, synthetic: 120000, workers: os.availableParallelism ? os.availableParallelism() : os.cpus().length,
-    realWeight: 2.5, oversampleOss: 3, maxPerClass: 300000, minThreshold: 0.75, seed: 42, quick: false, inputs: [], labels: '', out: 'risk-model.json',
+    realWeight: 2.5, maxPerClass: 300000, minThreshold: 0.75, seed: 42, quick: false, inputs: [], out: 'risk-model.json', labels: '',
   };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--input') opt.inputs.push(args[++i]);
-    else if (a === '--labels') opt.labels = args[++i];
     else if (a === '--out') opt.out = args[++i];
+    else if (a === '--labels') opt.labels = args[++i];
     else if (a === '--dim') opt.dim = Number(args[++i]);
     else if (a === '--search') opt.search = Number(args[++i]);
     else if (a === '--bags') opt.bags = Number(args[++i]);
     else if (a === '--synthetic') opt.synthetic = Number(args[++i]);
     else if (a === '--workers') opt.workers = Number(args[++i]);
     else if (a === '--real-weight') opt.realWeight = Number(args[++i]);
-    else if (a === '--oversample-oss') opt.oversampleOss = Number(args[++i]);
     else if (a === '--max-per-class') opt.maxPerClass = Number(args[++i]);
     else if (a === '--min-threshold') opt.minThreshold = Number(args[++i]);
     else if (a === '--seed') opt.seed = Number(args[++i]);
@@ -1354,6 +1343,7 @@ async function main() {
   }
   if (opt.inputs.length) console.log(`训练输入: ${opt.inputs.join(', ')}`);
   else console.log('未找到历史日志，仅使用合成语料训练');
+  if (opt.labels && fs.existsSync(opt.labels)) console.log(`人工标签: ${opt.labels}`);
   if (!Number.isInteger(opt.dim) || opt.dim < 64 || opt.dim > 4096) { console.error('dim 必须在 64..4096'); process.exit(1); }
   const { model, perFile } = await train(opt);
   fs.writeFileSync(opt.out, JSON.stringify(model));
@@ -1361,6 +1351,7 @@ async function main() {
   console.log('样本:', model.samples);
   console.log('测试(合成+真实):', model.metrics.test);
   console.log('测试(仅真实):', model.metrics.realTest);
+  console.log('测试(仅真实、无人工标签):', model.metrics.realWeakTest);
   console.log('测试(仅合成):', model.metrics.synthTest);
   console.log('高置信@测试:', model.metrics.testAtHigh);
   console.log('耗时:', model.metrics.search.seconds, 's');

@@ -1,0 +1,91 @@
+name: 部署 csh-api 到 ECS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'functions/**'
+      - 'server.mjs'
+      - 'env.mjs'
+      - 'kv-file.mjs'
+      - 'package.json'
+      - '.github/workflows/deploy-ecs.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: csh-api-ecs-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 语法与生命周期回归
+        run: |
+          node --check 'functions/api/[[default]].js'
+          node --check functions/admin.js
+          node --check functions/status.js
+          node --check server.mjs
+          node --check env.mjs
+          node --check kv-file.mjs
+          node tools/test-previews.mjs
+
+      - name: 配置 ECS SSH
+        env:
+          CSH_ECS_HOST: ${{ secrets.CSH_ECS_HOST }}
+          CSH_ECS_PORT: ${{ secrets.CSH_ECS_PORT }}
+          CSH_ECS_SSH_KEY: ${{ secrets.CSH_ECS_SSH_KEY }}
+        run: |
+          test -n "$CSH_ECS_HOST"
+          test -n "$CSH_ECS_SSH_KEY"
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$CSH_ECS_SSH_KEY" > ~/.ssh/csh_ecs
+          chmod 600 ~/.ssh/csh_ecs
+          ssh-keyscan -p "$CSH_ECS_PORT" -H "$CSH_ECS_HOST" >> ~/.ssh/known_hosts
+
+      - name: 备份并同步 ECS
+        env:
+          CSH_ECS_HOST: ${{ secrets.CSH_ECS_HOST }}
+          CSH_ECS_USER: ${{ secrets.CSH_ECS_USER }}
+          CSH_ECS_PORT: ${{ secrets.CSH_ECS_PORT }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          SSH="ssh -p $CSH_ECS_PORT -i ~/.ssh/csh_ecs -o StrictHostKeyChecking=yes"
+          TARGET="$CSH_ECS_USER@$CSH_ECS_HOST"
+          BACKUP="/opt/csh-backend/backups/csh-api-$GITHUB_SHA.tgz"
+          $SSH "$TARGET" "set -e; mkdir -p /opt/csh-backend/backups; tar -C /opt/csh-backend -czf '$BACKUP' --exclude=node_modules --exclude=.git csh-api"
+          rsync -az --delete -e "$SSH" functions/ "$TARGET:/opt/csh-backend/csh-api/functions/"
+          rsync -az --delete -e "$SSH" tools/ "$TARGET:/opt/csh-backend/csh-api/tools/"
+          rsync -az -e "$SSH" server.mjs env.mjs kv-file.mjs package.json "$TARGET:/opt/csh-backend/csh-api/"
+          $SSH "$TARGET" "BACKUP='$BACKUP' bash -s" <<'REMOTE'
+          set -euo pipefail
+          systemctl restart csh-api
+          healthy=0
+          for _ in $(seq 1 20); do
+            if curl -fsS --max-time 3 http://127.0.0.1:8787/healthz >/dev/null; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$healthy" != 1 ]; then
+            tar -C /opt/csh-backend -xzf "$BACKUP"
+            systemctl restart csh-api
+            echo "csh-api 健康检查失败，已回滚到 $BACKUP" >&2
+            exit 1
+          fi
+          curl -fsS --max-time 5 http://127.0.0.1:8787/healthz
+          REMOTE
+
+      - name: 验证公网 API
+        run: |
+          curl -fsS --retry 5 --retry-delay 3 https://api.classsoftwarehub.cn/healthz

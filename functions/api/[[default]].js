@@ -5,6 +5,33 @@ import {
   crawlerSanitizeRanges, crawlerApplyRanges, crawlerRangesDoc,
 } from './crawler-guard.js'
 
+// ── 结构化日志（csh.log.v1）────────────────────────────────────────────
+// EdgeOne 没有本地磁盘，日志进平台日志服务；统一输出单行 JSON，
+// 由 scripts/log-export.mjs 归一后可直接用于风险模型训练。
+// 不记录 Cookie / Authorization / 查询串，/dl/<ticket> 只保留前缀。
+const LOG_SVC = 'csh-api'
+
+function logPath(p) {
+  return String(p || '').replace(/^\/dl\/[^/]+/, '/dl/[redacted]')
+}
+
+function edgeLog(lvl, evt, fields = {}) {
+  try {
+    const line = JSON.stringify({
+      v: 1,
+      ts: new Date().toISOString(),
+      svc: LOG_SVC,
+      rt: 'edgeone',
+      lvl,
+      evt,
+      ...fields,
+    })
+    if (lvl === 'error') console.error(line)
+    else if (lvl === 'warn') console.warn(line)
+    else console.log(line)
+  } catch {}
+}
+
 // 必须与站点 软件数据/categories.json 的 key 保持一致（2026-10 前端改版后为以下六类）
 const CATEGORIES = ['classroom', 'office', 'system', 'media', 'network', 'utility']
 
@@ -123,6 +150,26 @@ const ICON_MAX_BYTES = 5 * 1024 * 1024
 const ICON_SIGN_MAX_BYTES = 1024 * 1024
 
 const ICON_EDGE_TTL = 604800
+
+// 应用预览图是独立的公开托管用途：不走 icon 的语义，也不进入私有软件包下载链路。
+const PREVIEW_PREFIX = 'preview'
+const PREVIEW_ORPHAN_MINUTES = 15
+const PREVIEW_MAX_BYTES = 5 * 1024 * 1024
+const MAX_PREVIEWS_PER_APP = 5
+const PREVIEW_URL_MAX = 2048
+const PREVIEW_API_ORIGIN = 'https://api.classsoftwarehub.cn'
+const PREVIEW_EDGE_TTL = 31536000
+const PREVIEW_SIGN_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+  'image/bmp',
+  'image/x-ms-bmp',
+  'application/octet-stream',
+])
+const PREVIEW_READ_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp'])
 
 const CONTENT_TYPE_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream'
@@ -501,6 +548,67 @@ function registryCfgSet(env, patch) {
   return registryOp(env, { op: 'cfg-set', cfg: patch })
 }
 
+function previewKeyOk(key) {
+  if (typeof key !== 'string' || key.length < 8 || key.length > 300) return false
+  if (!key.startsWith(PREVIEW_PREFIX + '/')) return false
+  if (key.includes('..') || key.includes('//') || key.includes('%')) return false
+  if (/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\\?#]/.test(key)) return false
+  return key.split('/').every((part) => part && part !== '.' && part !== '..')
+}
+
+/** 只认本站规范化的预览地址；外部宿主、oss://、icon/dl 路由一律不是预览引用。 */
+function normalizePreviewUrl(raw) {
+  if (typeof raw !== 'string') return ''
+  const value = raw.trim()
+  if (!value || value.length > PREVIEW_URL_MAX) return ''
+  if (/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(value)) return ''
+  let u
+  try {
+    u = new URL(value)
+  } catch {
+    return ''
+  }
+  if (u.protocol !== 'https:' || u.origin !== PREVIEW_API_ORIGIN || u.pathname !== '/api/preview') return ''
+  if (u.username || u.password || u.hash || [...u.searchParams.keys()].length !== 1) return ''
+  if (!u.searchParams.has('k')) return ''
+  const key = u.searchParams.get('k')
+  if (!previewKeyOk(key)) return ''
+  return `${PREVIEW_API_ORIGIN}/api/preview?k=${encodeURIComponent(key)}`
+}
+
+function normalizePreviews(raw) {
+  if (raw === undefined) return { ok: true, value: null }
+  if (!Array.isArray(raw)) return { ok: false, error: 'previews 必须是数组' }
+  if (raw.length > MAX_PREVIEWS_PER_APP) {
+    return { ok: false, error: `previews 最多 ${MAX_PREVIEWS_PER_APP} 个` }
+  }
+  const out = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim() || item.length > PREVIEW_URL_MAX) {
+      return { ok: false, error: 'previews 必须是非空且有长度上限的字符串' }
+    }
+    const normalized = normalizePreviewUrl(item)
+    if (!normalized) {
+      return { ok: false, error: 'previews 只能包含本站规范的 /api/preview 托管地址' }
+    }
+    if (!out.includes(normalized)) out.push(normalized)
+  }
+  return { ok: true, value: out }
+}
+
+/** 预览图 HEAD 校验：确认超限才可清理，长度缺失/网络结论不明时只拒绝、不误删。 */
+function previewHeadCheck(headers, record) {
+  const actual = Number(headers && headers['content-length'])
+  const declared = Number(record && record.size)
+  if (!Number.isFinite(actual) || actual <= 0 || !Number.isFinite(declared) || declared <= 0) {
+    return { ok: false, purge: false, reason: '预览图 Content-Length 或登记大小无效', actual, declared }
+  }
+  if (actual > PREVIEW_MAX_BYTES || declared > PREVIEW_MAX_BYTES || actual > declared) {
+    return { ok: false, purge: true, reason: '预览图超出大小上限或与登记不符', actual, declared, limit: PREVIEW_MAX_BYTES }
+  }
+  return { ok: true, actual, declared }
+}
+
 function ossKeyOfUrl(url) {
   const raw = String(url ?? '').trim()
   if (!raw) return ''
@@ -518,6 +626,10 @@ function ossKeyOfUrl(url) {
     }
     try {
       const u = new URL(raw)
+      if (u.pathname === '/api/preview') {
+        const normalized = normalizePreviewUrl(raw)
+        return normalized ? new URL(normalized).searchParams.get('k') || '' : ''
+      }
       if (u.pathname === '/api/icon' || u.pathname === '/api/dl') {
         return u.searchParams.get('k') || ''
       }
@@ -529,6 +641,7 @@ function ossKeyOfUrl(url) {
 
 
   if (!key || key.includes('..') || /[\u0000-\u001f\u007f\\]/.test(key)) return ''
+  if (key.startsWith(PREVIEW_PREFIX + '/') && !previewKeyOk(key)) return ''
   return key
 }
 
@@ -536,6 +649,9 @@ function collectOssKeys(data) {
   const keys = [ossKeyOfUrl(data?.icon)]
   for (const item of Array.isArray(data?.downloads) ? data.downloads : []) {
     keys.push(ossKeyOfUrl(item?.url))
+  }
+  for (const preview of Array.isArray(data?.previews) ? data.previews : []) {
+    keys.push(ossKeyOfUrl(preview))
   }
   return [...new Set(keys.filter(Boolean))]
 }
@@ -1727,21 +1843,27 @@ async function handleOssSign(request, env, ctx) {
     return json({ error: '上传服务未配置' }, 503, request, env)
   }
 
-  const isIcon = String(data?.purpose || '') === 'icon'
+  const purpose = String(data?.purpose || '')
+  const isIcon = purpose === 'icon'
+  const isPreview = purpose === PREVIEW_PREFIX
   const size = Number(data?.size)
   if (!Number.isFinite(size) || size <= 0) {
     return json({ error: '缺少文件大小' }, 400, request, env)
   }
 
 
-  const sizeLimit = isIcon ? ICON_SIGN_MAX_BYTES : OSS_MAX_BYTES
+  const sizeLimit = isPreview ? PREVIEW_MAX_BYTES : (isIcon ? ICON_SIGN_MAX_BYTES : OSS_MAX_BYTES)
   if (size > sizeLimit) {
-    return json({ error: isIcon ? '图标文件太大' : '文件太大' }, 413, request, env)
+    return json({ error: isPreview ? '预览图太大' : (isIcon ? '图标文件太大' : '文件太大') }, 413, request, env)
   }
 
-
-
-
+  const rawType = String(data?.contentType || '').trim().toLowerCase().split(';')[0].trim()
+  const contentType = CONTENT_TYPE_RE.test(rawType) ? rawType : DEFAULT_CONTENT_TYPE
+  // 签名阶段先拒绝明确的非栅格格式；真正的文件头由公开读取路由再次嗅探，
+  // 防止把 SVG/HTML 伪装成 image/png 上传。
+  if (isPreview && !PREVIEW_SIGN_TYPES.has(contentType)) {
+    return json({ error: '预览图只支持 PNG / JPEG / WebP / GIF / BMP' }, 415, request, env)
+  }
 
   const src = (await sha256Hex(reqIp(request))).slice(0, 24)
   const gate = await signGate(env, src, size)
@@ -1750,14 +1872,11 @@ async function handleOssSign(request, env, ctx) {
   }
 
 
-  const rawType = String(data?.contentType || '').trim().toLowerCase().split(';')[0].trim()
-  const contentType = CONTENT_TYPE_RE.test(rawType) ? rawType : DEFAULT_CONTENT_TYPE
-
   const now = new Date()
   const stamp = `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}`
   const uniq = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
-  const prefix = isIcon ? ICON_PREFIX : String(env.OSS_PREFIX || 'upload').replace(/^\/+|\/+$/g, '')
+  const prefix = isPreview ? PREVIEW_PREFIX : (isIcon ? ICON_PREFIX : String(env.OSS_PREFIX || 'upload').replace(/^\/+|\/+$/g, ''))
   const key = `${prefix}/${stamp.slice(0, 4)}/${stamp.slice(4, 6)}/${uniq}-${ossSafeName(data?.name)}`
 
 
@@ -1768,7 +1887,7 @@ async function handleOssSign(request, env, ctx) {
     size,
     name: ossSafeName(data?.name),
     ctype: contentType,
-    origin: isIcon ? ICON_PREFIX : 'file',
+    origin: isPreview ? PREVIEW_PREFIX : (isIcon ? ICON_PREFIX : 'file'),
     fph,
     ts: Date.now(),
     deleted: 0,
@@ -1799,7 +1918,7 @@ async function handleOssSign(request, env, ctx) {
         maxBytes: sizeLimit,
 
 
-        orphanMinutes: await gcOrphanMinutes(env),
+        orphanMinutes: isPreview ? PREVIEW_ORPHAN_MINUTES : await gcOrphanMinutes(env),
       },
       200,
       request,
@@ -1909,6 +2028,110 @@ async function handleMirrorSign(request, env) {
   }
 }
 
+
+// ---- 观测台/站点内嵌 GitHub：一次性启动令牌 --------------------------------
+const EMBED_SIGN_HOST = 'gh.classsoftwarehub.cn:8083'
+const EMBED_LAUNCH_TTL_MS = 120000
+const EMBED_GRANT_TTL_MS = 15 * 60 * 1000
+const embedSignHits = new Map()
+
+function embedRepoOk(raw) {
+  const repo = String(raw || '').trim()
+  if (!repo || repo.length > 220) return ''
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return ''
+  const [owner, name] = repo.split('/')
+  if (!owner || !name || owner === '.' || owner === '..' || name === '.' || name === '..') return ''
+  if (owner.endsWith('.git') || name.endsWith('.git')) return ''
+  return `${owner}/${name}`
+}
+
+function b64urlBytes(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function embedRateOk(ip) {
+  const now = Date.now()
+  let e = embedSignHits.get(ip)
+  if (!e || e.reset < now) {
+    e = { n: 0, reset: now + 60000 }
+    embedSignHits.set(ip, e)
+  }
+  if (embedSignHits.size > 5000) {
+    for (const [k, v] of embedSignHits) if (v.reset < now) embedSignHits.delete(k)
+  }
+  e.n += 1
+  return e.n <= 12
+}
+
+async function handleEmbedSign(request, env) {
+  if (!env.EMBED_SECRET) {
+    return json({ error: '内嵌签名未配置' }, 503, request, env)
+  }
+  const sp = new URL(request.url).searchParams
+  const rawUrl = (sp.get('url') || '').trim()
+  let repo = ''
+  let path = ''
+  let q = ''
+  if (rawUrl) {
+    let u
+    try { u = new URL(rawUrl) } catch { return json({ error: 'GitHub 页面地址不合法' }, 400, request, env) }
+    const host = u.hostname.toLowerCase()
+    if (u.protocol !== 'https:' || (host !== 'github.com' && host !== 'www.github.com') || u.username || u.password || u.port) {
+      return json({ error: '仅支持 https://github.com 页面' }, 400, request, env)
+    }
+    const seg = u.pathname.split('/').filter(Boolean)
+    if (seg.length < 2) return json({ error: 'GitHub 页面需包含 owner/repo' }, 400, request, env)
+    repo = embedRepoOk(`${seg[0]}/${seg[1]}`)
+    path = u.pathname
+    q = u.search
+  } else {
+    repo = embedRepoOk(sp.get('repo'))
+    path = repo ? `/${repo}` : ''
+  }
+  if (!repo || !path || path.length > 1200 || q.length > 600) {
+    return json({ error: '仅支持 owner/repo 形式的 GitHub 仓库页面' }, 400, request, env)
+  }
+  if (!path.startsWith(`/${repo}`) || path.includes(String.fromCharCode(92)) || path.split('/').some((x) => x === '.' || x === '..') || /%(?:2e|2f|5c)/i.test(path) || /[ -]/.test(path) || /[ -]/.test(q)) {
+    return json({ error: 'GitHub 页面路径不合法' }, 400, request, env)
+  }
+
+  const ip = clientIpOf(request)
+  if (!embedRateOk(ip)) {
+    return json({ error: '打开过于频繁，请稍后再试' }, 429, request, env)
+  }
+
+  const jtiBytes = crypto.getRandomValues(new Uint8Array(12))
+  const uaFp = (await sha256Hex(String(request.headers.get('user-agent') || ''))).slice(0, 24)
+  const claim = {
+    v: 1,
+    typ: 'launch',
+    mode: 'root',
+    repo,
+    path,
+    q,
+    ua: uaFp,
+    exp: Date.now() + EMBED_LAUNCH_TTL_MS,
+    jti: b64urlBytes(jtiBytes),
+  }
+  const payload = b64urlBytes(textEncoder.encode(JSON.stringify(claim)))
+  const keyBytes = textEncoder.encode(String(env.EMBED_SECRET))
+  const sig = b64urlBytes(await hmacSha256(keyBytes, payload))
+  const token = `${payload}.${sig}`
+  const url = `https://${EMBED_SIGN_HOST}/_embed_auth?t=${encodeURIComponent(token)}`
+  console.log(`embed-sign repo=${repo} ip=${ip}`)
+  const res = json(
+    { success: true, url, repo, path, launchExpiresAt: claim.exp, grantExpiresAt: Date.now() + EMBED_GRANT_TTL_MS },
+    200,
+    request,
+    env
+  )
+  res.headers.set('Cache-Control', 'no-store')
+  return res
+}
+
 function getOrigin(request, env) {
   const raw = (env.ALLOWED_ORIGIN || '').trim()
   if (!raw) return '*'
@@ -1986,6 +2209,10 @@ function validate(d) {
 
   if (Array.isArray(d.downloads) && d.downloads.length > MAX_DOWNLOADS_PER_APP) {
     errors.push(`下载项最多 ${MAX_DOWNLOADS_PER_APP} 个，更多版本请在详情里给官网或 GitHub Releases 链接`)
+  }
+  if (d.previews !== undefined) {
+    const previews = normalizePreviews(d.previews)
+    if (!previews.ok) errors.push(previews.error)
   }
   if (d.name && String(d.name).length > 120) errors.push('软件名称太长（最多 120 字）')
   if (d.tagline && String(d.tagline).length > 300) errors.push('一句话简介太长（最多 300 字）')
@@ -2073,19 +2300,23 @@ async function handleSubmit(request, env) {
 
   // 登记表整表存在一个 blob 里，原来每个 key 读一次等于把同一张表反复拉 N 遍。
   // 一次批量取回，顺带把后面探测要用的 size/origin 也预取好。
-  const referenced = [...new Set(collectOssKeys(data).filter((k) => /^upload\//.test(k)))]
+  const referenced = [...new Set(collectOssKeys(data).filter((k) => /^(?:upload|preview)\//.test(k)))]
+  const previewReferenced = referenced.filter((k) => k.startsWith(PREVIEW_PREFIX + '/'))
   const regMap = await registryGetMany(env, referenced)
+  if (!regMap && previewReferenced.length) {
+    return json({ error: '预览图登记表暂不可用，请稍后重试。' }, 503, request, env)
+  }
 
   if (regMap) {
     const unknown = referenced.filter((k) => {
       const f = regMap[k]
-      return !f || f.deleted
+      return !f || f.deleted || (k.startsWith(PREVIEW_PREFIX + '/') && String(f.origin) !== PREVIEW_PREFIX)
     })
     if (unknown.length) {
       return json(
         {
           error:
-            '下载项里有本站未登记的文件地址（可能已被自动清理，或不是由本站上传的）。' +
+            '附件里有本站未登记的文件地址（可能已被自动清理，或不是由本站上传的）。' +
             '请重新在页面上传一次再提交。',
           invalid: unknown,
         },
@@ -2102,9 +2333,10 @@ async function handleSubmit(request, env) {
     // HEAD 探测互相独立，串行会让投稿延迟随下载项数量线性增长；限 4 个并发，
     // 既压住对中继的瞬时压力，也把总耗时收敛到常数级。
     const probes = await mapLimit(referenced, 4, async (k) => {
+      const isPreview = k.startsWith(PREVIEW_PREFIX + '/')
       try {
         const probe = await relayOpen(env, k, 'HEAD')
-        if (!probe.reader) return null
+        if (!probe.reader) return isPreview ? { key: k, invalid: true, reason: 'HEAD 无响应' } : null
         try { probe.reader.releaseLock() } catch {}
         try { probe.socket.close() } catch {}
         if (probe.status === 404) return { key: k, gone: true }
@@ -2114,15 +2346,23 @@ async function handleSubmit(request, env) {
           const actual = Number(probe.headers && probe.headers['content-length'])
           const rec = (regMap && regMap[k]) || null
           const declared = rec && Number.isFinite(Number(rec.size)) ? Number(rec.size) : 0
-          const limit = rec && String(rec.origin) === ICON_PREFIX ? ICON_SIGN_MAX_BYTES : OSS_MAX_BYTES
-          if (Number.isFinite(actual) && actual > 0 && (actual > limit || (declared > 0 && actual > declared))) {
-            return { key: k, actual, declared, limit }
+          if (isPreview) {
+            // 预览图是公开资源，长度缺失/非有限值必须失败关闭，不能凭猜测放行。
+            const checked = previewHeadCheck(probe.headers, rec)
+            if (!checked.ok) return { key: k, invalid: true, ...checked }
+          } else {
+            const limit = rec && String(rec.origin) === ICON_PREFIX ? ICON_SIGN_MAX_BYTES : OSS_MAX_BYTES
+            if (Number.isFinite(actual) && actual > 0 && (actual > limit || (declared > 0 && actual > declared))) {
+              return { key: k, actual, declared, limit }
+            }
           }
+        } else if (isPreview) {
+          return { key: k, invalid: true, reason: `预览图 HEAD HTTP ${probe.status}` }
         }
         return null
       } catch (err) {
         console.error('submit probe error:', err && err.message)
-        return null
+        return isPreview ? { key: k, invalid: true, reason: '预览图 HEAD 探测失败' } : null
       }
     })
     for (const p of probes) {
@@ -2132,6 +2372,9 @@ async function handleSubmit(request, env) {
     }
     if (oversize.length) {
       for (const item of oversize) {
+        // 仅清理已确认超限/不符的对象；网络异常或长度缺失不应误删上传内容。
+        const purgeable = item.key.startsWith(PREVIEW_PREFIX + '/') ? item.purge === true : true
+        if (!purgeable) continue
         try {
           await purgeOne(env, item.key)
         } catch (err) {
@@ -2140,7 +2383,7 @@ async function handleSubmit(request, env) {
       }
       return json(
         {
-          error: '上传文件的实际大小与登记不符或超出上限，已拒绝并清理，请重新上传。',
+          error: '上传文件的实际大小与登记不符或超出上限，已拒绝；确认超限的对象已清理，请重新上传。',
           invalid: oversize,
         },
         413,
@@ -2226,6 +2469,8 @@ async function handleSubmit(request, env) {
     downloads,
     sort: typeof data.sort === 'number' ? data.sort : 99,
   }
+  const previews = normalizePreviews(data.previews)
+  if (previews.value !== null) fileContent.previews = previews.value
   const notice = cleanText(data.notice, 1000)
   if (notice) fileContent.notice = notice
   // platforms 原样进入站点数据（首页「系统」筛选用）；旧版投稿没有这个字段时不写
@@ -3085,7 +3330,7 @@ function adminOk(request, env) {
 }
 
 function objectKeyOk(key) {
-  return dlKeyOk(key) || iconKeyOk(key)
+  return dlKeyOk(key) || iconKeyOk(key) || previewKeyOk(key)
 }
 
 async function purgeOne(env, key, options) {
@@ -3132,9 +3377,9 @@ async function handlePurge(request, env) {
 
   const prefix = String(data?.prefix || '').trim()
   if (prefix) {
-    if (prefix.length < 8 || !/^(?:upload|soft|icon|releases)\//.test(prefix) || prefix.includes('..')) {
+    if (prefix.length < 8 || !/^(?:upload|soft|icon|preview|releases)\//.test(prefix) || prefix.includes('..')) {
       return json(
-        { error: 'prefix 非法：只允许 upload/ soft/ icon/ releases/ 之下的路径' },
+        { error: 'prefix 非法：只允许 upload/ soft/ icon/ preview/ releases/ 之下的路径' },
         400,
         request,
         env
@@ -3192,7 +3437,8 @@ async function handlePurge(request, env) {
   if (data?.requireRegistry) {
     const foreign = []
     for (const k of unique) {
-      if ((await registryHas(env, k)) === false) foreign.push(k)
+      // 登记表不可用（null）也必须失败关闭，不能把「查不到」误当成「有所有权」。
+      if ((await registryHas(env, k)) !== true) foreign.push(k)
     }
     if (foreign.length) {
       return json(
@@ -3293,7 +3539,7 @@ async function handleOssCheck(request, env) {
   const url = new URL(request.url)
   let key = url.searchParams.get('k') || ''
   if (!key) {
-    for (const prefix of ['icon/', 'upload/', 'releases/', '']) {
+    for (const prefix of ['icon/', 'preview/', 'upload/', 'releases/', '']) {
       const objs = await relayListObjects(env, prefix)
       if (objs && objs.length) {
         key = objs[0].key
@@ -3588,11 +3834,18 @@ async function gcOrphanMinutes(env) {
   return Number.isFinite(n) && n > 0 ? n : GC_ORPHAN_MINUTES
 }
 
+function gcMinutesForKey(key, globalMinutes) {
+  const n = Number(globalMinutes)
+  if (String(key || '').startsWith(PREVIEW_PREFIX + '/')) {
+    return Number.isFinite(n) && n > 0 ? Math.min(n, PREVIEW_ORPHAN_MINUTES) : PREVIEW_ORPHAN_MINUTES
+  }
+  return Number.isFinite(n) && n > 0 ? n : GC_ORPHAN_MINUTES
+}
+
 async function runGc(env, options) {
   const opts = options || {}
   const dry = opts.dry !== false
   const minutes = Number(opts.minutes) > 0 ? Number(opts.minutes) : await gcOrphanMinutes(env)
-  const cutoff = Date.now() - minutes * 60000
 
   const pool = await registryUnclaimed(env)
   if (pool === null) {
@@ -3604,6 +3857,7 @@ async function runGc(env, options) {
   const report = {
     dry,
     minutes,
+    previewMinutes: PREVIEW_ORPHAN_MINUTES,
     scanned: 0,
     pending: pending.size,
     orphan: [],
@@ -3621,7 +3875,7 @@ async function runGc(env, options) {
   const present = new Set()
   let listingComplete = true
   report.listingComplete = true
-  for (const prefix of ['upload/', 'icon/']) {
+  for (const prefix of ['upload/', 'icon/', 'preview/']) {
     const page = await relayListDetailed(env, prefix)
     if (page === null) {
       return { ok: false, error: `列桶失败（${prefix}），整轮跳过（未做任何删除）` }
@@ -3636,12 +3890,14 @@ async function runGc(env, options) {
       if (!pending.has(o.key)) continue
       const t = Date.parse(o.lastModified)
       if (!Number.isFinite(t)) continue
-      if (t > cutoff) continue
+      const keyMinutes = gcMinutesForKey(o.key, minutes)
+      if (t > Date.now() - keyMinutes * 60000) continue
       report.orphan.push({
         key: o.key,
         size: o.size,
         lastModified: o.lastModified,
         ageMinutes: Math.floor((Date.now() - t) / 60000),
+        expireMinutes: keyMinutes,
       })
     }
   }
@@ -3729,7 +3985,7 @@ async function handleRegistrySync(request, env) {
   const have = new Set(known.files.filter((f) => f && !f.deleted).map((f) => f.key))
 
   const bucket = []
-  for (const prefix of ['upload/', 'icon/', 'releases/', 'soft/']) {
+  for (const prefix of ['upload/', 'icon/', 'preview/', 'releases/', 'soft/']) {
     const objs = await relayListObjects(env, prefix)
     if (objs === null) {
       return json({ error: `列桶失败（${prefix}），本轮跳过` }, 502, request, env)
@@ -3849,6 +4105,23 @@ async function kvJson(kv, key) {
 
 async function kvSave(kv, key, value) {
   await kv.put(key, JSON.stringify(value))
+}
+
+const kvUpdateChains = new Map()
+async function kvUpdate(kv, key, update) {
+  if (typeof kv.update === 'function') return kv.update(key, update)
+  const previous = kvUpdateChains.get(key) || Promise.resolve()
+  const task = previous.catch(() => {}).then(async () => {
+    const current = await kvJson(kv, key)
+    const next = await update(current)
+    if (next === undefined) return undefined
+    await kvSave(kv, key, next)
+    return next
+  })
+  kvUpdateChains.set(key, task)
+  try { return await task } finally {
+    if (kvUpdateChains.get(key) === task) kvUpdateChains.delete(key)
+  }
 }
 
 function alive(v) {
@@ -4190,9 +4463,11 @@ async function gateAnn(kv, body) {
     if (!prev && Object.keys(reg).length === 0 && body.ipHash && body.cfg && body.cfg.newPairMax) {
       const day = new Date(now).toISOString().slice(0, 10)
       const quotaKey = `ann:pair:${body.ipHash}:${day}`
-      const used = Number((await kvJson(kv, quotaKey))?.n) || 0
-      if (used >= Number(body.cfg.newPairMax)) return { ok: false, error: 'pair_quota' }
-      await kvSave(kv, quotaKey, { n: used + 1, _exp: now + 2 * 86400 * 1000 })
+      const next = await kvUpdate(kv, quotaKey, (current) => {
+        const used = Number(current?.n) || 0
+        return used >= Number(body.cfg.newPairMax) ? undefined : { n: used + 1, _exp: now + 2 * 86400 * 1000 }
+      })
+      if (!next) return { ok: false, error: 'pair_quota' }
     }
     // 轮询是高频行为（每台设备几十秒一次），每次整表回写的成本远高于信息价值：
     // 绑定有效期是 12 小时，心脏跳动到分钟级足够。只有首次登记、改名、心跳过期才落盘。
@@ -4382,6 +4657,171 @@ async function handleIcon(request, env, ctx) {
 
   headers.set('X-Icon-Cache', 'MISS')
   return new Response(body, { status: res.status, headers })
+}
+
+function closePreviewRelay(relay) {
+  if (!relay) return
+  try { if (relay.previewReader) relay.previewReader.releaseLock() } catch {}
+  try { if (relay.reader) relay.reader.releaseLock() } catch {}
+  try { relay.socket.close() } catch {}
+}
+
+async function readPreviewPrefix(relay) {
+  const reader = relay.body ? relay.body.getReader() : relay.reader
+  if (!reader) return null
+  relay.previewReader = reader
+  const prefix = new Uint8Array(12)
+  let offset = 0
+  let rest = new Uint8Array(0)
+  while (offset < prefix.length) {
+    const { value, done } = await reader.read()
+    if (done) return null
+    if (!value) continue
+    const bytes = value instanceof Uint8Array ? value : new Uint8Array(value.buffer || value)
+    const needed = prefix.length - offset
+    if (bytes.length >= needed) {
+      prefix.set(bytes.subarray(0, needed), offset)
+      rest = bytes.slice(needed)
+      break
+    }
+    prefix.set(bytes, offset)
+    offset += bytes.length
+  }
+  return { reader, prefix, rest }
+}
+
+function cappedPreviewStream(relay, initial) {
+  const emitPrefix = initial.emitPrefix !== false
+  let total = emitPrefix ? initial.prefix.length + initial.rest.length : 0
+  return new ReadableStream({
+    start(controller) {
+      if (emitPrefix && initial.prefix.length) controller.enqueue(initial.prefix)
+      if (initial.rest.length) controller.enqueue(initial.rest)
+    },
+    async pull(controller) {
+      try {
+        const { value, done } = await initial.reader.read()
+        if (done) {
+          controller.close()
+          closePreviewRelay(relay)
+          return
+        }
+        if (!value) return
+        const bytes = value instanceof Uint8Array ? value : new Uint8Array(value.buffer || value)
+        if (total + bytes.byteLength > PREVIEW_MAX_BYTES) {
+          controller.error(new Error('preview size limit exceeded'))
+          closePreviewRelay(relay)
+          return
+        }
+        total += bytes.byteLength
+        if (bytes.byteLength) controller.enqueue(bytes)
+      } catch (err) {
+        controller.error(err)
+        closePreviewRelay(relay)
+      }
+    },
+    cancel() {
+      closePreviewRelay(relay)
+    },
+  })
+}
+
+function previewHeaders(relay, type, method) {
+  const headers = new Headers()
+  const length = Number(relay.headers['content-length'])
+  if (Number.isFinite(length) && length >= 0) headers.set('Content-Length', String(length))
+  if (relay.headers['content-range']) headers.set('Content-Range', relay.headers['content-range'])
+  headers.set('Content-Type', type)
+  headers.set('Accept-Ranges', 'bytes')
+  headers.set('Cache-Control', `public, max-age=${PREVIEW_EDGE_TTL}, immutable`)
+  headers.set('Access-Control-Allow-Origin', '*')
+  headers.set('X-Content-Type-Options', 'nosniff')
+  headers.set('Content-Security-Policy', "default-src 'none'; sandbox")
+  if (method === 'HEAD') headers.delete('Content-Range')
+  return headers
+}
+
+async function handlePreview(request, env) {
+  const url = new URL(request.url)
+  const key = url.searchParams.get('k') || ''
+  // 与持久化 URL 保持同一严格形状：仅一个 k，且只能读 preview/ 下的安全对象键。
+  if ([...url.searchParams.keys()].length !== 1 || !url.searchParams.has('k') || !previewKeyOk(key)) {
+    return json({ error: '预览图地址无效' }, 400, request, env)
+  }
+  const method = request.method === 'HEAD' ? 'HEAD' : 'GET'
+  const range = request.headers.get('Range')
+  if (range && !/^bytes=(?:\d*-\d*)$/.test(range.trim())) {
+    return new Response(null, { status: 416, headers: { 'Accept-Ranges': 'bytes' } })
+  }
+
+  let relay
+  try {
+    relay = await relayOpen(env, key, method, range)
+  } catch (err) {
+    console.error('preview relay error:', err && err.message)
+    return json({ error: '预览图服务暂时不可用' }, 502, request, env)
+  }
+  if (!relay.reader && !relay.body) {
+    if (relay.status === 416) return new Response(null, { status: 416, headers: { 'Accept-Ranges': 'bytes' } })
+    return json({ error: '预览图不存在或暂不可用' }, relay.status === 404 ? 404 : 502, request, env)
+  }
+  if (![200, 206].includes(relay.status)) {
+    closePreviewRelay(relay)
+    return json({ error: '预览图不存在或暂不可用' }, relay.status === 404 ? 404 : 502, request, env)
+  }
+
+  const declared = Number(relay.headers['content-length'])
+  if ((Number.isFinite(declared) && declared > PREVIEW_MAX_BYTES) || (method === 'HEAD' && (!Number.isFinite(declared) || declared <= 0))) {
+    closePreviewRelay(relay)
+    return json({ error: '预览图文件过大或长度无效' }, method === 'HEAD' ? 502 : 413, request, env)
+  }
+  const totalMatch = /^bytes \d+-\d+\/(\d+)$/.exec(relay.headers['content-range'] || '')
+  if (totalMatch && Number(totalMatch[1]) > PREVIEW_MAX_BYTES) {
+    closePreviewRelay(relay)
+    return json({ error: '预览图文件过大' }, 413, request, env)
+  }
+
+  let initial = null
+  try {
+    if (method === 'GET' && relay.status === 200) {
+      // 完整响应直接检查原流前 12 字节，再把前缀与剩余流交给限量流。
+      initial = await readPreviewPrefix(relay)
+    } else {
+      // HEAD 和 Range 的正文不从对象第 0 字节开始，必须另取前缀做魔数校验。
+      const prefixRelay = await relayOpen(env, key, 'GET', 'bytes=0-11')
+      if (prefixRelay.reader || prefixRelay.body) {
+        if ([200, 206].includes(prefixRelay.status)) {
+          const probed = await readPreviewPrefix(prefixRelay)
+          if (probed && PREVIEW_READ_TYPES.has(sniffImage(probed.prefix))) {
+            const reader = relay.body ? relay.body.getReader() : relay.reader
+            relay.previewReader = reader
+            initial = { reader, prefix: probed.prefix, rest: new Uint8Array(0), emitPrefix: false }
+          }
+        }
+        closePreviewRelay(prefixRelay)
+      }
+    }
+  } catch (err) {
+    console.error('preview prefix error:', err && err.message)
+    closePreviewRelay(relay)
+    return json({ error: '预览图校验失败' }, 415, request, env)
+  }
+  const type = initial ? sniffImage(initial.prefix) : ''
+  if (!initial || !PREVIEW_READ_TYPES.has(type)) {
+    closePreviewRelay(relay)
+    return json({ error: '不是受支持的预览图格式（只收 PNG / JPEG / WebP / GIF / BMP）' }, 415, request, env)
+  }
+  if (initial.prefix.length + initial.rest.length > PREVIEW_MAX_BYTES) {
+    closePreviewRelay(relay)
+    return json({ error: '预览图文件过大' }, 413, request, env)
+  }
+
+  const headers = previewHeaders(relay, type, method)
+  if (method === 'HEAD') {
+    closePreviewRelay(relay)
+    return new Response(null, { status: relay.status, headers })
+  }
+  return new Response(cappedPreviewStream(relay, initial), { status: relay.status, headers })
 }
 
 async function announceOp(env, payload) {
@@ -5067,6 +5507,12 @@ const RISK_IP_BAN_PREFIX = 'lic:banip:'
 const RISK_IP_BAN_INDEX_KEY = 'lic:banip:idx'
 const RISK_IP_BAN_INDEX_CAP = 300
 const RISK_IP_BAN_RETAIN_MS = 7 * 86400000
+// 蜜罐预黑名单：只保留 3 天（最近一次命中续期）；后续无 UA 请求直接封禁。
+const RISK_HP_PREFIX = 'lic:risk:hp:'
+const RISK_HP_INDEX_KEY = 'lic:risk:hp:idx'
+const RISK_HP_INDEX_CAP = 2000
+const RISK_HP_TTL_MS = 3 * 86400000
+const RISK_HP_CACHE_MS = 60 * 1000
 const RISK_ML_HIT_WINDOW_MS = 10 * 60 * 1000
 const RISK_ML_HIT_CAP = 40
 // 凭据文件快速通道：扫描器往往每次只探一个路径、分多批上报，
@@ -5159,6 +5605,12 @@ function riskAutoBanCfg(env, S) {
   cfg.siteBanMin = clamp(pick('riskSiteBanMin', riskEnvNum(env, 'CSH_RISK_SITE_BAN_MIN', 30, 1, 1440)), 1, 1440, 30)
   cfg.learnOn = pick('riskLearnOn', riskEnvFlag(env, 'CSH_RISK_LEARN', true)) !== false
   cfg.learnMin = clamp(pick('riskLearnMin', riskEnvNum(env, 'CSH_RISK_LEARN_MIN', 20, 5, 500)), 5, 500, 20)
+  // 网段连坐：默认开启，阈值保守；/24 与 /64 以外的网段不会被封。
+  cfg.netOn = pick('riskNetBan', riskEnvFlag(env, 'CSH_RISK_NETBAN', true)) !== false
+  cfg.netMinIps = clamp(pick('riskNetMinIps', riskEnvNum(env, 'CSH_RISK_NET_MIN_IPS', 3, 2, 10)), 2, 10, 3)
+  cfg.netMinHits = clamp(pick('riskNetMinHits', riskEnvNum(env, 'CSH_RISK_NET_MIN_HITS', 12, 3, 200)), 3, 200, 12)
+  cfg.netWindowMin = clamp(pick('riskNetWindowMin', riskEnvNum(env, 'CSH_RISK_NET_WINDOW_MIN', 10, 1, 60)), 1, 60, 10)
+  cfg.netBanMin = clamp(pick('riskNetBanMin', riskEnvNum(env, 'CSH_RISK_NET_BAN_MIN', 360, 30, 1440)), 30, 1440, 360)
   riskMlRuntimeOn = !!cfg.mlOn
   return cfg
 }
@@ -5433,6 +5885,7 @@ const RISK_SURFACE = new Map([
   ['/api/dl', 'download'],
   ['/api/dl-ticket', 'download'],
   ['/api/icon', 'download'],
+  ['/api/preview', 'download'],
   ['/api/link', 'download'],
   ['/api/oss-sign', 'oss'],
   ['/api/oss-check', 'oss'],
@@ -5647,7 +6100,7 @@ const RISK_ML_DL_SHAPES = [
   [/\/archive\/refs\//, 'archive'],
   [/\/raw\//, 'raw'],
 ]
-const RISK_ML_OSS_KEY_ROOTS = new Set(['gh-mirror', 'icon', 'upload', 'release', 'releases', 'assets', 'cache'])
+const RISK_ML_OSS_KEY_ROOTS = new Set(['gh-mirror', 'icon', 'preview', 'upload', 'release', 'releases', 'assets', 'cache'])
 const RISK_ML_LEN_EDGES = [0, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096]
 const RISK_ML_RANGE_START_EDGES = [0, 1048576, 16777216, 268435456, 4294967296]
 // 模型训练自服务器访问日志，csh-api 只看到 /api/* 路径，分布有差异。
@@ -5895,7 +6348,7 @@ function riskMlTokens(ev) {
     const cls = !pfx ? 'none'
       : pfx.includes('..') ? 'trav'
       : pfx.startsWith('/') ? 'root'
-      : /^(icon|upload|release|releases|gh-mirror|assets|cache|mirror)\//.test(pfx) ? 'safe'
+      : /^(icon|preview|upload|release|releases|gh-mirror|assets|cache|mirror)\//.test(pfx) ? 'safe'
       : 'other'
     tokens.push(`qpfx:${cls}`)
   }
@@ -6470,6 +6923,7 @@ async function riskObserve(request, env, signals, extra, force) {
 // 下一个请求起由 ipGuard 直接 429。所有时长/阈值/白名单都可由环境变量覆盖。
 const riskIpHashCache = new Map()
 const riskIpBanCache = new Map()
+const riskHpCache = new Map()
 const RISK_IP_BAN_CACHE_MS = 15 * 1000
 const riskMlHits = new Map()
 
@@ -6763,6 +7217,12 @@ async function riskIpBanApply(kv, env, ip, opts) {
   await kvSave(kv, RISK_IP_BAN_PREFIX + hash, rec)
   riskIpBanCache.set(hash, { rec, at: now })
   await riskIpBanIndexPut(kv, hash, rec, now)
+  if (!text.includes('/')) {
+    riskRepAdd(kv, text, RISK_REP_WEIGHTS.ban, 'ban').catch(() => {})
+    riskNetObserve(text, RISK_REP_WEIGHTS.ban, now)
+  } else {
+    riskSubnetBanMap.set(text, { ip: text, until, reason: rec.reason, src: rec.src, at: now })
+  }
   if (opts && opts.audit !== false) {
     await admAudit(env, 'ip_ban', { ip: text, minutes, until, reason: rec.reason, src: rec.src }).catch(() => {})
   }
@@ -6773,6 +7233,7 @@ async function riskIpBanClear(kv, env, ip, by) {
   if (!kv) return false
   const text = String(ip || '').trim()
   if (!text) return false
+  if (text.includes('/')) riskSubnetBanMap.delete(text)
   const hash = await riskIpHash(text)
   const had = !!(await kvJson(kv, RISK_IP_BAN_PREFIX + hash))
   try { await kv.delete(RISK_IP_BAN_PREFIX + hash) } catch {}
@@ -6792,12 +7253,709 @@ async function riskIpBanClear(kv, env, ip, by) {
 }
 
 /** 同步闸门：返回 Response = 直接 429；null = 放行。命中结果在进程内缓存 15 秒。 */
+function riskHpBonus(env, hits) {
+  const per = riskEnvNum(env, 'CSH_HP_SCORE_PER', 6, 0, 50)
+  const max = riskEnvNum(env, 'CSH_HP_SCORE_MAX', 36, 0, 100)
+  return Math.min(max, Math.round(per * Math.max(1, Number(hits) || 1)))
+}
+
+async function riskHpGet(kv, ip, now = Date.now()) {
+  if (!kv) return null
+  const text = String(ip || '').trim().slice(0, 64)
+  if (!text || text === 'unknown') return null
+  const hash = await riskIpHash(text)
+  if (!hash) return null
+  let hit = riskHpCache.get(hash)
+  if (!hit || now - hit.at >= RISK_HP_CACHE_MS) {
+    let rec = null
+    try { rec = await kvJson(kv, RISK_HP_PREFIX + hash) } catch {}
+    if (rec && Number(rec.until) <= now) rec = null
+    hit = { rec, at: now }
+    riskHpCache.set(hash, hit)
+    if (riskHpCache.size > 4000) {
+      for (const [k, v] of riskHpCache) {
+        if (now - v.at <= RISK_HP_CACHE_MS * 2) continue
+        riskHpCache.delete(k)
+        if (riskHpCache.size <= 3000) break
+      }
+    }
+  }
+  return hit.rec && Number(hit.rec.until) > now ? hit.rec : null
+}
+
+async function riskHpHit(kv, ip, opts = {}) {
+  if (!kv) return null
+  const text = String(ip || '').trim().slice(0, 64)
+  if (!text || text === 'unknown') return null
+  const now = Date.now()
+  const hash = await riskIpHash(text)
+  if (!hash) return null
+  let prev = null
+  try { prev = await kvJson(kv, RISK_HP_PREFIX + hash) } catch {}
+  const prevActive = prev && Number(prev.until) > now
+  const add = Math.max(1, Math.min(10000, Number(opts.hits) || 1))
+  const hits = Math.min(100000, (prevActive ? Number(prev.hits) || 0 : 0) + add)
+  const first = prevActive ? Number(prev.first) || now : now
+  const at = Math.max(now - RISK_HP_TTL_MS, Math.min(now, Number(opts.at) || now))
+  const last = Math.max(prevActive ? Number(prev.last) || 0 : 0, at)
+  const until = last + RISK_HP_TTL_MS
+  const rec = { ip: text, hits, first, last, until, _exp: until }
+  await kvSave(kv, RISK_HP_PREFIX + hash, rec)
+  riskHpCache.set(hash, { rec, at: now })
+  try {
+    const idx = await kvJson(kv, RISK_HP_INDEX_KEY)
+    let items = Array.isArray(idx && idx.items) ? idx.items : []
+    const dead = items.filter((x) => x && Number(x.until) <= now)
+    items = items.filter((x) => x && Number(x.until) > now)
+    for (const x of dead.slice(0, 20)) {
+      if (x.h) { try { await kv.delete(RISK_HP_PREFIX + x.h) } catch {} }
+    }
+    const item = { h: hash, ip: text, hits, until, last }
+    const at2 = items.findIndex((x) => x.h === hash || x.ip === text)
+    if (at2 >= 0) items[at2] = item
+    else items.unshift(item)
+    items.sort((a, b) => (Number(b.last) || 0) - (Number(a.last) || 0))
+    await kvSave(kv, RISK_HP_INDEX_KEY, { at: now, items: items.slice(0, RISK_HP_INDEX_CAP) })
+  } catch {}
+  return rec
+}
+
+// ── 攻击者信誉分 + 网段连坐（2026-11-22） ─────────────────────────────────
+// 信誉分：事件权重累加、24h 半衰期衰减，落 KV 并维护 Top 索引供观测台展示。
+// 连坐：同一 /24（IPv6 /64）窗口内出现多个来源且达到阈值，整体封禁该网段；
+// 复用 IP 封禁账本（ip 字段填 CIDR、src='subnet'），边缘 deny 与人工解封沿用现有链路。
+const RISK_REP_PREFIX = 'lic:risk:rep:'
+const RISK_REP_INDEX_KEY = 'lic:risk:rep:idx'
+const RISK_REP_INDEX_CAP = 500
+const RISK_REP_KEEP_MS = 30 * 86400000
+const RISK_REP_HALF_MS = 24 * 3600000
+const RISK_REP_MAX = 400
+const RISK_REP_WEIGHTS = { hp: 8, decoy: 10, cred: 14, reuse: 24, sshfail: 4, sshaccept: 10, ml: 15, ban: 10, subnet: 20, report: 3 }
+// 连坐只来自“预黑 IP 访问业务”，不算模型处置；旧记录里的 'subnet' 继续兼容读取。
+const RISK_NETBAN_SRC = 'preban-net'
+const RISK_NETBAN_SRCS = new Set(['preban-net', 'subnet'])
+const RISK_MGMT_IPS = ['8.159.148.101', '209.33.174.187', '172.22.140.170']
+
+const riskRepCache = new Map()
+
+function riskRepDecay(score, dtMs) {
+  const s = Number(score) || 0
+  if (s <= 0) return 0
+  return s * Math.pow(0.5, Math.max(0, Number(dtMs) || 0) / RISK_REP_HALF_MS)
+}
+
+function riskRepLevel(score) {
+  const s = Number(score) || 0
+  if (s >= 80) return 'critical'
+  if (s >= 60) return 'high'
+  if (s >= 30) return 'watch'
+  return 'low'
+}
+
+function riskV6Groups(ip) {
+  const s = String(ip || '').trim().toLowerCase().replace(/^::ffff:/, '').replace(/^\[|\]$/g, '').split('%')[0]
+  if (!s.includes(':')) return null
+  if ((s.match(/::/g) || []).length > 1) return null
+  const [head, tail] = s.split('::')
+  const a = head ? head.split(':') : []
+  const b = tail ? tail.split(':') : []
+  const fill = 8 - a.length - b.length
+  if (fill < 0) return null
+  const groups = a.concat(new Array(fill).fill('0'), b)
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g || ''))) return null
+  return groups.map((g) => g.replace(/^0+(?=.)/, ''))
+}
+
+function riskSubnetOf(ip) {
+  const s = String(ip || '').trim().toLowerCase()
+  const v4 = riskIpv4Int(s)
+  if (v4 != null) {
+    const p = s.split('.')
+    return `${p[0]}.${p[1]}.${p[2]}.0/24`
+  }
+  const g = riskV6Groups(s)
+  if (g) return `${g.slice(0, 4).join(':')}::/64`
+  return ''
+}
+
+function riskIpInCidr(ip, cidr) {
+  const text = String(cidr || '').trim().toLowerCase()
+  const slash = text.indexOf('/')
+  const baseText = slash >= 0 ? text.slice(0, slash) : text
+  const bits = slash >= 0 ? Number(text.slice(slash + 1)) : null
+  const v4 = riskIpv4Int(ip)
+  const b4 = riskIpv4Int(baseText)
+  if (v4 != null && b4 != null) {
+    const b = bits == null ? 32 : bits
+    if (!Number.isInteger(b) || b < 0 || b > 32) return false
+    if (b === 0) return true
+    const mask = (0xffffffff << (32 - b)) >>> 0
+    return (v4 & mask) === (b4 & mask)
+  }
+  const g = riskV6Groups(ip)
+  const gb = riskV6Groups(baseText)
+  if (!g || !gb) return false
+  const b = bits == null ? 128 : bits
+  if (!Number.isInteger(b) || b < 0 || b > 128) return false
+  const val = (arr) => arr.reduce((n, x) => (n << 16n) | BigInt(parseInt(x, 16)), 0n)
+  const maskV = (1n << 128n) - 1n
+  const keep = (n) => (b === 0 ? 0n : n & (maskV - ((1n << BigInt(128 - b)) - 1n)))
+  return keep(val(g)) === keep(val(gb))
+}
+
+function riskInPrivateNet(ip) {
+  const s = String(ip || '').trim().toLowerCase()
+  if (riskIpv4Int(s) != null) {
+    return ['10.', '127.', '0.', '169.254.', '192.168.'].some((p) => s.startsWith(p)) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(s) || /^(22[4-9]|23\d|24\d|25[0-5])\./.test(s)
+  }
+  const g = riskV6Groups(s)
+  if (!g) return true
+  const low = s.replace(/^\[|\]$/g, '')
+  if (low === '::1' || low === '::') return true
+  if (low.startsWith('fc') || low.startsWith('fd') || /^fe[89ab]/.test(low)) return true
+  return false
+}
+
+async function riskRepIndexPut(kv, hash, rec, now) {
+  try {
+    const idx = await kvJson(kv, RISK_REP_INDEX_KEY)
+    let items = Array.isArray(idx && idx.items) ? idx.items : []
+    items = items.filter((x) => x && (Number(x.at) || 0) > now - RISK_REP_KEEP_MS)
+    const item = {
+      h: hash, ip: rec.ip, s: rec.s, at: rec.at, n: rec.n,
+      lv: riskRepLevel(rec.s),
+      k: Object.fromEntries(Object.entries(rec.kinds || {}).slice(0, 6)),
+    }
+    const at = items.findIndex((x) => x && (x.h === hash || x.ip === rec.ip))
+    if (at >= 0) items[at] = item
+    else items.unshift(item)
+    items.sort((a, b) => (Number(b.s) || 0) - (Number(a.s) || 0))
+    await kvSave(kv, RISK_REP_INDEX_KEY, { at: now, items: items.slice(0, RISK_REP_INDEX_CAP) })
+  } catch {}
+}
+
+/** 加权累加信誉分；无 KV、私网或非法 IP 返回 null。 */
+async function riskRepAdd(kv, ip, weight, kind) {
+  if (!kv) return null
+  const text = validIpText(ip)
+  if (!text || riskInPrivateNet(text)) return null
+  const w = Math.max(0, Math.min(100, Number(weight) || 0))
+  if (!w) return null
+  const hash = await riskIpHash(text)
+  if (!hash) return null
+  const now = Date.now()
+  let prev = null
+  try { prev = await kvJson(kv, RISK_REP_PREFIX + hash) } catch {}
+  const base = prev ? riskRepDecay(prev.s, now - (Number(prev.at) || now)) : 0
+  const s = Math.round(Math.min(RISK_REP_MAX, base + w) * 10) / 10
+  const kinds = { ...(prev && prev.kinds && typeof prev.kinds === 'object' ? prev.kinds : {}) }
+  const key = String(kind || 'event').slice(0, 12)
+  kinds[key] = Math.min(9999, (Number(kinds[key]) || 0) + 1)
+  const rec = { ip: text, s, at: now, n: (Number(prev && prev.n) || 0) + 1, kinds, _exp: now + RISK_REP_KEEP_MS }
+  await kvSave(kv, RISK_REP_PREFIX + hash, rec)
+  riskRepCache.set(hash, { rec, at: now })
+  const prevScore = Number(prev && prev.s) || 0
+  // 索引写放大控制：前 3 次、每 5 次、跨过 30/60 阈值时刷新。
+  if (rec.n <= 3 || rec.n % 5 === 0 || (prevScore < 30 && s >= 30) || (prevScore < 60 && s >= 60)) {
+    await riskRepIndexPut(kv, hash, rec, now)
+  }
+  return rec
+}
+
+async function riskRepGet(kv, ip, now = Date.now()) {
+  const text = validIpText(ip)
+  if (!text || !kv) return null
+  const hash = await riskIpHash(text)
+  const hit = riskRepCache.get(hash)
+  let rec = hit && now - hit.at < 60000 ? hit.rec : null
+  if (!rec) {
+    try { rec = await kvJson(kv, RISK_REP_PREFIX + hash) } catch {}
+    if (rec) riskRepCache.set(hash, { rec, at: now })
+  }
+  if (!rec) return null
+  return { ...rec, s: Math.round(riskRepDecay(rec.s, now - (Number(rec.at) || now)) * 10) / 10 }
+}
+
+const riskNetAgg = new Map()
+let riskSubnetBanMap = new Map()
+let riskSubnetBanAt = 0
+let riskSubnetBanLoading = null
+
+function riskNetObserve(ip, weight, now = Date.now()) {
+  const cidr = riskSubnetOf(ip)
+  if (!cidr) return ''
+  let a = riskNetAgg.get(cidr)
+  if (!a) { a = { ips: new Map(), hits: 0, lastEval: 0 }; riskNetAgg.set(cidr, a) }
+  const cur = a.ips.get(ip) || { n: 0, score: 0, last: 0 }
+  cur.n += 1
+  cur.score += Math.max(0, Number(weight) || 0)
+  cur.last = now
+  a.ips.set(ip, cur)
+  a.hits += 1
+  for (const [k, v] of a.ips) if (now - v.last > 2 * 3600000) a.ips.delete(k)
+  if (riskNetAgg.size > 3000) {
+    const ranked = [...riskNetAgg.entries()].sort((x, y) => {
+      const last = (e) => Math.max(...[...e[1].ips.values()].map((v) => v.last), 0)
+      return last(x) - last(y)
+    })
+    for (const [k] of ranked.slice(0, riskNetAgg.size - 2500)) riskNetAgg.delete(k)
+  }
+  return cidr
+}
+
+async function riskSubnetBansLoad(kv, now = Date.now()) {
+  riskSubnetBanAt = now
+  if (riskSubnetBanLoading) return riskSubnetBanLoading
+  riskSubnetBanLoading = (async () => {
+    try {
+      const idx = await kvJson(kv, RISK_IP_BAN_INDEX_KEY)
+      const items = Array.isArray(idx && idx.items) ? idx.items : []
+      const next = new Map()
+      for (const x of items) {
+        if (!x || !x.ip || !RISK_NETBAN_SRCS.has(String(x.src))) continue
+        const until = Number(x.until) || 0
+        if (x.rev || (until > 0 && until <= now)) continue
+        next.set(String(x.ip), x)
+      }
+      riskSubnetBanMap = next
+    } catch {}
+    riskSubnetBanLoading = null
+  })()
+  return riskSubnetBanLoading
+}
+
+function riskSubnetBanLookup(cidr, now = Date.now()) {
+  if (!cidr) return null
+  const rec = riskSubnetBanMap.get(cidr)
+  if (!rec) return null
+  const until = Number(rec.until) || 0
+  return !rec.rev && (until === 0 || until > now) ? rec : null
+}
+
+function riskNetProtected(env, cfg, cidr) {
+  const base = cidr.split('/')[0]
+  if (riskInPrivateNet(base)) return true
+  if (RISK_MGMT_IPS.some((ip) => riskIpInCidr(ip, cidr))) return true
+  const allow = Array.isArray(cfg && cfg.allow) ? cfg.allow : []
+  for (const item of allow) {
+    if (!item) continue
+    if (item.includes('/')) {
+      if (riskIpInCidr(base, item) || riskIpInCidr(item.split('/')[0], cidr)) return true
+    } else if (riskIpInCidr(item, cidr)) return true
+  }
+  return false
+}
+
+/** 网段连坐：窗口内 ≥N 个来源且（命中数达标或 ≥2 个高信誉来源）→ 封 CIDR。 */
+async function riskNetEvaluate(kv, env, cfg, cidr, now = Date.now()) {
+  if (!kv || !cidr || !cfg || !cfg.netOn) return null
+  const a = riskNetAgg.get(cidr)
+  if (!a) return null
+  if (now - a.lastEval < 30000) return null
+  a.lastEval = now
+  const win = Math.max(60000, (Number(cfg.netWindowMin) || 10) * 60000)
+  let distinct = 0
+  for (const [, v] of a.ips) {
+    if (now - v.last > win) continue
+    distinct++
+  }
+  // 只按“预黑中同网段 IP 访问业务的数量”触发，不掺模型分/命中权重。
+  if (distinct < cfg.netMinIps) return null
+  if (riskNetProtected(env, cfg, cidr)) return null
+  const hash = await riskIpHash(cidr)
+  let prev = null
+  try { prev = await kvJson(kv, RISK_IP_BAN_PREFIX + hash) } catch {}
+  if (prev && riskIpBanActive(prev, now) && String(prev.src) === RISK_NETBAN_SRC) return null
+  const lv = prev && now - (Number(prev.at) || 0) < RISK_IP_BAN_RETAIN_MS ? Math.min(2, (Number(prev.lv) || 0) + 1) : 0
+  const minutes = Math.min(1440, Math.round((Number(cfg.netBanMin) || 360) * Math.pow(2, lv)))
+  const rec = await riskIpBanApply(kv, env, cidr, {
+    reason: `preban-net:${distinct}IP`,
+    score: 0,
+    signals: ['preban_net', `net_ips_${Math.min(99, distinct)}`],
+    src: RISK_NETBAN_SRC,
+    by: 'preban-net',
+    fixedMin: minutes,
+    cfg,
+  })
+  if (rec && !rec.skipped) {
+    riskSubnetBanMap.set(cidr, { ip: cidr, until: rec.until, reason: rec.reason, src: RISK_NETBAN_SRC, at: rec.at })
+  }
+  return rec
+}
+
+// ── 蜜罐样本专属通道 ──────────────────────────────────────────────────────
+// 蜜罐命中量大，直接写主反馈环会让观测台每 5 条就触发一次增量学习。
+// 这里先落在独立环形缓冲（默认 4×200），由 /honeypot/merge 按“≥200 条且 24h 一次”
+// 批量并入主反馈集，再由既有 learn 流程训练一次；也可手动 force 合并。
+const RISK_HPFB_PREFIX = 'lic:risk:hpfb:'
+const RISK_HPFB_META_KEY = 'lic:risk:hpfb:meta'
+const RISK_HPFB_CHUNKS = 4
+const RISK_HPFB_CHUNK_CAP = 200
+
+async function riskHpfbMeta(kv) {
+  let meta = null
+  try { meta = await kvJson(kv, RISK_HPFB_META_KEY) } catch {}
+  return {
+    w: Number(meta && meta.w) || 0,
+    total: Number(meta && meta.total) || 0,
+    pending: Number(meta && meta.pending) || 0,
+    merged: Number(meta && meta.merged) || 0,
+    lastMergeAt: Number(meta && meta.lastMergeAt) || 0,
+    lastResult: (meta && meta.lastResult) || null,
+  }
+}
+
+async function riskHpfbChunks(kv) {
+  return Promise.all(Array.from({ length: RISK_HPFB_CHUNKS }, (_, i) =>
+    kvJson(kv, RISK_HPFB_PREFIX + i).then((c) => (Array.isArray(c && c.items) ? c.items : [])).catch(() => [])
+  ))
+}
+
+/** 写入蜜罐样本；同 IP/方法/路径在专属通道内只保留一份。 */
+async function riskHpfbAdd(kv, input) {
+  if (!kv || !input) return null
+  const ip = validIpText(input.ip)
+  const tokens = riskFeedbackTokens(input.tokens)
+  if (!ip || !tokens.length || riskInPrivateNet(ip)) return null
+  const method = String(input.method || 'GET').toUpperCase().slice(0, 16)
+  const path = String(input.path || '/').slice(0, 512)
+  const id = riskFnv(`${ip}|${method}|${path}|1`)
+  const meta = await riskHpfbMeta(kv)
+  const chunks = await riskHpfbChunks(kv)
+  for (const items of chunks) {
+    const at = items.findIndex((x) => x && x.id === id)
+    if (at >= 0) {
+      // 重复命中只续期，不新增样本。
+      items[at].ts = Date.now()
+      return { duplicate: true, id }
+    }
+  }
+  const sample = {
+    id, ts: Date.now(), label: 1, p: null, ip, m: method, path,
+    svc: String(input.service || input.svc || 'site').slice(0, 16),
+    src: 'honeypot', t: tokens,
+  }
+  let idx = meta.w
+  let items = chunks[idx] || []
+  if (items.length >= RISK_HPFB_CHUNK_CAP) {
+    idx = (idx + 1) % RISK_HPFB_CHUNKS
+    items = []
+  }
+  items.push(sample)
+  await kvSave(kv, RISK_HPFB_PREFIX + idx, { at: Date.now(), items })
+  await kvSave(kv, RISK_HPFB_META_KEY, { ...meta, w: idx, total: meta.total + 1, pending: meta.pending + 1, at: Date.now() })
+  return sample
+}
+
+/**
+ * 批量并入主反馈环：默认 ≥hpLearnMin 且距上次 ≥hpLearnHours 才执行；force 跳过限制。
+ * 合并后立即触发一次增量学习（learn=false 可跳过），训练频率由此被压到每天最多一次。
+ */
+async function riskHpfbMerge(kv, env, opts = {}) {
+  if (!kv) return { ok: false, error: '状态存储不可用' }
+  if (!riskEnvFlag(env, 'CSH_HP_LEARN', true)) return { ok: true, disabled: true }
+  const force = opts.force === true
+  const wantLearn = opts.learn !== false
+  const min = riskEnvNum(env, 'CSH_HP_LEARN_MIN', 200, 20, 2000)
+  const hours = riskEnvNum(env, 'CSH_HP_LEARN_HOURS', 24, 1, 168)
+  const meta = await riskHpfbMeta(kv)
+  const now = Date.now()
+  if (!force && meta.pending < min) return { ok: true, skipped: 'below_min', pending: meta.pending, min }
+  if (!force && meta.lastMergeAt && now - meta.lastMergeAt < hours * 3600000) {
+    return { ok: true, skipped: 'throttled', pending: meta.pending, nextAt: meta.lastMergeAt + hours * 3600000 }
+  }
+  const chunks = await riskHpfbChunks(kv)
+  let moved = 0
+  let duplicate = 0
+  let processed = 0
+  for (const items of chunks) {
+    for (const s of items) {
+      if (!s || !s.id) continue
+      processed++
+      const r = await riskFeedbackAdd(kv, env, {
+        ip: s.ip, label: 1, tokens: s.t, method: s.m, path: s.path,
+        service: s.svc, src: 'honeypot', score: s.p,
+      })
+      if (r && r.duplicate) duplicate++
+      else if (r) moved++
+    }
+  }
+  // 合并后清空专属缓冲（保留计数用于观测）。
+  for (let i = 0; i < RISK_HPFB_CHUNKS; i++) {
+    try { await kvSave(kv, RISK_HPFB_PREFIX + i, { at: now, items: [] }) } catch {}
+  }
+  let learn = null
+  if (moved > 0 && wantLearn) {
+    try { learn = await riskLearnRun(kv, env, { auto: true, by: 'honeypot-batch', force: false }) } catch (e) {
+      learn = { ok: false, error: String(e && e.message || e).slice(0, 120) }
+    }
+  }
+  const result = { at: now, processed, moved, duplicate, learn: learn && { ok: !!learn.ok, skipped: learn.skipped, error: learn.error } }
+  await kvSave(kv, RISK_HPFB_META_KEY, {
+    ...meta, w: 0, pending: 0, merged: meta.merged + processed, lastMergeAt: now, lastResult: result, at: now,
+  })
+  return { ok: true, ...result, pending: 0, min }
+}
+
+async function handleAdminHoneypotFeedback(request, env) {
+  if (!admServiceOk(request, env)) {
+    const sess = await admSession(request, env)
+    if (!sess) return admJson({ error: '未登录' }, 401)
+  }
+  const kv = await gateKv()
+  if (!kv) return admJson({ error: '状态存储不可用' }, 503)
+  if (request.method === 'GET') {
+    const meta = await riskHpfbMeta(kv)
+    const chunks = await riskHpfbChunks(kv)
+    const recent = chunks.flat().filter(Boolean).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 20)
+      .map((s) => ({ ts: s.ts, ip: s.ip, m: s.m, path: String(s.path || '').slice(0, 120), svc: s.svc, tokens: (s.t || []).length }))
+    return admJson({ ok: true, ...meta, recent })
+  }
+  if (!riskEnvFlag(env, 'CSH_HP_LEARN', true)) return admJson({ ok: true, disabled: true })
+  let body
+  try { body = await request.json() } catch { return admJson({ error: '请求格式错误' }, 400) }
+  const list = Array.isArray(body && body.samples) ? body.samples.slice(0, 50) : []
+  if (!list.length) return admJson({ error: '缺少 samples' }, 400)
+  let added = 0
+  let duplicate = 0
+  let skipped = 0
+  for (const raw of list) {
+    const ip = validIpText(raw && raw.ip)
+    if (!ip || riskInPrivateNet(ip)) { skipped++; continue }
+    const method = String((raw && raw.method) || 'GET').toUpperCase()
+    const path = String((raw && raw.path) || '/').slice(0, 512)
+    const ua = String((raw && raw.ua) || '').slice(0, 300)
+    const tokens = riskMlTokens({ method, path, headers: { 'user-agent': ua } })
+    const r = await riskHpfbAdd(kv, { ip, method, path, tokens, service: raw && raw.service })
+    if (!r) skipped++
+    else if (r.duplicate) duplicate++
+    else added++
+  }
+  const meta = await riskHpfbMeta(kv)
+  return admJson({ ok: true, added, duplicate, skipped, pending: meta.pending })
+}
+
+async function handleAdminHoneypotMerge(request, env) {
+  if (!admServiceOk(request, env)) {
+    const sess = await admSession(request, env)
+    if (!sess) return admJson({ error: '未登录' }, 401)
+  }
+  let body = {}
+  try { body = await request.json() } catch {}
+  const kv = await gateKv()
+  if (!kv) return admJson({ error: '状态存储不可用' }, 503)
+  return admJson(await riskHpfbMerge(kv, env, { force: !!(body && body.force), learn: !(body && body.learn === false) }))
+}
+
+async function handleAdminReputation(request, env) {
+  if (!admServiceOk(request, env)) {
+    const sess = await admSession(request, env)
+    if (!sess) return admJson({ error: '未登录' }, 401)
+  }
+  const kv = await gateKv()
+  if (!kv) return admJson({ error: '状态存储不可用' }, 503)
+  const url = new URL(request.url)
+  const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit')) || 50))
+  const now = Date.now()
+  const idx = await kvJson(kv, RISK_REP_INDEX_KEY)
+  const items = Array.isArray(idx && idx.items) ? idx.items : []
+  const bans = await kvJson(kv, RISK_IP_BAN_INDEX_KEY)
+  const banMap = new Map((Array.isArray(bans && bans.items) ? bans.items : []).map((x) => [String(x && x.ip), x]))
+  const rows = items
+    .filter((x) => x && x.ip && (Number(x.at) || 0) > now - RISK_REP_KEEP_MS)
+    .map((x) => {
+      const s = Math.round(riskRepDecay(x.s, now - (Number(x.at) || now)) * 10) / 10
+      const ban = banMap.get(String(x.ip))
+      const until = Number(ban && ban.until) || 0
+      return {
+        ip: String(x.ip),
+        score: s,
+        level: riskRepLevel(s),
+        at: Number(x.at) || 0,
+        n: Number(x.n) || 0,
+        kinds: x.k && typeof x.k === 'object' ? x.k : {},
+        subnet: riskSubnetOf(x.ip),
+        banned: !!ban && !ban.rev && (until === 0 || until > now),
+        banUntil: until,
+        banSrc: String((ban && ban.src) || ''),
+      }
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+  return admJson({ ok: true, total: items.length, rows, levels: { watch: 30, high: 60, critical: 80 } })
+}
+
+async function handleAdminSubnets(request, env) {
+  if (!admServiceOk(request, env)) {
+    const sess = await admSession(request, env)
+    if (!sess) return admJson({ error: '未登录' }, 401)
+  }
+  const kv = await gateKv()
+  if (!kv) return admJson({ error: '状态存储不可用' }, 503)
+  const now = Date.now()
+  const idx = await kvJson(kv, RISK_IP_BAN_INDEX_KEY)
+  const items = Array.isArray(idx && idx.items) ? idx.items : []
+  const rows = items
+    .filter((x) => x && x.ip && String(x.src) === RISK_NETBAN_SRC)
+    .map((x) => {
+      const until = Number(x.until) || 0
+      return {
+        cidr: String(x.ip), at: Number(x.at) || 0, until,
+        active: !x.rev && (until === 0 || until > now),
+        reason: String(x.reason || ''), score: Number(x.s) || 0, lv: Number(x.lv) || 0,
+      }
+    })
+    .sort((a, b) => (b.active - a.active) || b.at - a.at)
+    .slice(0, 200)
+  const S = await settingsOf(env)
+  const cfg = riskAutoBanCfg(env, S)
+  return admJson({
+    ok: true,
+    total: rows.length,
+    active: rows.filter((x) => x.active).length,
+    cfg: { netOn: cfg.netOn, minIps: cfg.netMinIps, minHits: cfg.netMinHits, windowMin: cfg.netWindowMin, banMin: cfg.netBanMin },
+    rows,
+  })
+}
+
+// ── 蜜罐入口：去重 / 限流 / 直封 / 学习分流 ────────────────────────────────
+// 目标：把 90% 的纯噪音（重复弱口令、纯端口爆破）挡在模型和自学习之外。
+//   1) 同 IP+端口+协议+路径+用户名 10 分钟内只算一次；
+//   2) 单 IP 60 秒 >20 次 → 拒绝进入模型（只进预黑/信誉）；
+//   3) 22/23/1080 等端口的纯爆破 → 直接 WAF 封禁，不产生学习样本；
+//   4) 只有带 payload（诱饵、凭据、敏感路径）且模型尚未高置信覆盖的样本才进专属学习通道。
+const HP_INTAKE_DEDUP_MS = 10 * 60000
+const HP_INTAKE_RATE_WINDOW_MS = 60000
+const HP_INTAKE_RATE_MAX = 20
+const HP_BRUTE_PORTS = new Set(['21', '22', '23', '1080', '2323', '3389', '1433', '3306', '5432', '5554', '5555', '6379', '9200', '11211', '27017'])
+const HP_LEARN_PATH = /(\.env|wp-config|wp-login|\.git|\.ssh|id_rsa|kubeconfig|actuator|config\.(?:json|php|inc)|\.sql|dump|backup|\.zip|credential|\.npmrc|htpasswd|\.htaccess|database\.yml|docker-compose|terraform|phpmyadmin|manager\/html|graphql|xmlrpc)/i
+
+const hpIntakeDedup = new Map()
+const hpIntakeRate = new Map()
+
+function hpIntakePrune(now) {
+  for (const [k, t] of hpIntakeDedup) if (now - t > HP_INTAKE_DEDUP_MS) hpIntakeDedup.delete(k)
+  for (const [k, r] of hpIntakeRate) if (now > r.resetAt + HP_INTAKE_RATE_WINDOW_MS) hpIntakeRate.delete(k)
+}
+
+function hpIntakeCount(ip, now) {
+  let r = hpIntakeRate.get(ip)
+  if (!r || now > r.resetAt) { r = { n: 0, resetAt: now + HP_INTAKE_RATE_WINDOW_MS }; hpIntakeRate.set(ip, r) }
+  r.n++
+  return r.n
+}
+
+/** 返回 {counts, bans}；会写入预黑、WAF 封禁、专属学习队列与信誉分。 */
+async function riskHpIntake(kv, env, list) {
+  const out = { accepted: 0, dedup: 0, rateLimited: 0, wafBan: 0, queuedLearn: 0, covered: 0, preban: 0, skipped: 0, netBans: [] }
+  if (!kv || !Array.isArray(list) || !list.length) return out
+  const now = Date.now()
+  hpIntakePrune(now)
+  const cfg = riskAutoBanCfg(env, await settingsOf(env))
+  let model = null
+  try { model = await riskMlModel() } catch {}
+  const prebanHits = new Map()
+  for (const raw of list.slice(0, 1000)) {
+    const ip = String((raw && raw.ip) || '').trim().replace(/^::ffff:/, '').slice(0, 64)
+    if (!validIpText(ip) || riskInPrivateNet(ip)) { out.skipped++; continue }
+    const port = String((raw && raw.port) || '').slice(0, 6)
+    const proto = String((raw && raw.proto) || '').slice(0, 16)
+    const path = String((raw && raw.path) || '').slice(0, 512)
+    const method = String((raw && raw.method) || 'GET').toUpperCase().slice(0, 16)
+    const user = String((raw && raw.user) || '').slice(0, 96)
+    const ua = String((raw && raw.ua) || '').slice(0, 300)
+    const decoy = String((raw && raw.decoy) || '').slice(0, 40)
+    const reuse = String((raw && raw.reuse) || '').slice(0, 40)
+    const dkey = `${ip}|${port}|${proto}|${path}|${user}`
+    const seen = hpIntakeDedup.get(dkey)
+    if (seen && now - seen < HP_INTAKE_DEDUP_MS) { out.dedup++; continue }
+    hpIntakeDedup.set(dkey, now)
+    out.accepted++
+    const count = hpIntakeCount(ip, now)
+    const isDomain = proto.endsWith('-domain')
+    const isBrute = !isDomain && HP_BRUTE_PORTS.has(port) && !decoy && (user || !path)
+    if (isBrute) {
+      // 蜜罐只接收：端口爆破仅进预黑与信誉，不在蜜罐侧直接封禁，也不进模型。
+      prebanHits.set(ip, (prebanHits.get(ip) || 0) + 1)
+      await riskRepAdd(kv, ip, RISK_REP_WEIGHTS.hp, 'hp').catch(() => {})
+      continue
+    }
+    prebanHits.set(ip, (prebanHits.get(ip) || 0) + 1)
+    const overRate = count > HP_INTAKE_RATE_MAX
+    if (overRate) {
+      // 高频：只进预黑与信誉，不生成学习样本。
+      out.rateLimited++
+      await riskRepAdd(kv, ip, RISK_REP_WEIGHTS.hp, 'hp').catch(() => {})
+      continue
+    }
+    const hasCred = method === 'POST' && !!(user || raw && raw.pass)
+    const payload = !!(decoy || reuse || hasCred || HP_LEARN_PATH.test(path) || (raw && raw.cmd))
+    const tokens = riskMlTokens({ method, path, headers: { 'user-agent': ua } })
+    let learned = false
+    if (payload && tokens.length) {
+      // 模型已经高置信覆盖的普通形状不再重复喂样本；诱饵/复用凭据例外。
+      let covered = false
+      if (model && !decoy && !reuse) {
+        try {
+          const a = await riskMlAssess(model, { method, path, headers: { 'user-agent': ua } })
+          covered = Number(a && a.p) >= Math.max(0.95, Number(model.high) || 0)
+        } catch {}
+      }
+      if (covered) {
+        out.covered++
+      } else {
+        const r = await riskHpfbAdd(kv, { ip, method, path, tokens, service: 'site' }).catch(() => null)
+        if (r && !r.duplicate) out.queuedLearn++
+        learned = true
+      }
+    }
+    const w = decoy ? RISK_REP_WEIGHTS.decoy : reuse ? RISK_REP_WEIGHTS.reuse : hasCred ? RISK_REP_WEIGHTS.cred : RISK_REP_WEIGHTS.report
+    await riskRepAdd(kv, ip, w, learned ? 'hp-learn' : 'hp').catch(() => {})
+  }
+  // 预黑（3 天滑动）：批量按 IP 合并写入，避免逐事件写放大。
+  for (const [ip, hits] of prebanHits) {
+    const rec = await riskHpHit(kv, ip, { hits, at: now }).catch(() => null)
+    if (rec) out.preban++
+  }
+  // 蜜罐不参与连坐判定：网段封禁只来自业务面上报。
+  return out
+}
+
+async function handleAdminHoneypotIntake(request, env) {
+  if (!admServiceOk(request, env)) return admJson({ error: '未授权' }, 401)
+  let body
+  try { body = await request.json() } catch { return admJson({ error: '请求格式错误' }, 400) }
+  const list = Array.isArray(body && body.events) ? body.events : []
+  if (!list.length) return admJson({ error: '缺少 events' }, 400)
+  const kv = await gateKv()
+  if (!kv) return admJson({ error: '状态存储不可用' }, 503)
+  const r = await riskHpIntake(kv, env, list)
+  return admJson({ ok: true, ...r })
+}
+
 async function riskIpGuard(request, env, info, signals, url, cfg) {
   const ip = reqIp(request)
   if (!ip || ip === 'unknown' || riskIpAllowlisted(env, ip, cfg && cfg.allow)) return null
   const hash = await riskIpHash(ip)
   if (!hash) return null
   const now = Date.now()
+  // 网段连坐：/24 或 /64 被整体封禁时，所有请求（含看起来干净的）直接拒绝。
+  const cidr = riskSubnetOf(ip)
+  if (cidr) {
+    let srec = riskSubnetBanLookup(cidr, now)
+    if (!srec && now - riskSubnetBanAt > 60000) {
+      const kv0 = await gateKv()
+      if (kv0) {
+        await riskSubnetBansLoad(kv0, now)
+        srec = riskSubnetBanLookup(cidr, now)
+      }
+    }
+    if (srec) {
+      if (info) info.ip_banned = `subnet:${Number(srec.until) || 0}`
+      return riskIpBanResponse(srec, request, env)
+    }
+  }
   let hit = riskIpBanCached(hash, now)
   if (!hit) {
     const hot = !!signals && Object.keys(signals).length > 0
@@ -8988,6 +10146,18 @@ async function handleAdminUnban(request, env) {
   return admJson({ ok: true, device })
 }
 
+/** 手动解封网段时允许 CIDR（仅 /24–/32 IPv4 与 /64 IPv6，与连坐生成口径一致）。 */
+function validCidrText(text) {
+  const s = String(text || '').trim().toLowerCase()
+  const m = /^(.+)\/(\d{1,3})$/.exec(s)
+  if (!m) return ''
+  const base = validIpText(m[1])
+  const bits = Number(m[2])
+  if (!base) return ''
+  if (base.includes(':')) return bits === 64 ? `${base}/${bits}` : ''
+  return bits >= 24 && bits <= 32 ? `${base}/${bits}` : ''
+}
+
 function validIpText(text) {
   const s = String(text || '').trim()
   if (!s || s.length > 64 || s === 'unknown') return ''
@@ -9082,14 +10252,14 @@ async function handleAdminIpUnban(request, env) {
   if (!admServiceOk(request, env) && !admSameOrigin(request)) return admJson({ error: '来源校验失败' }, 403)
   let body
   try { body = await request.json() } catch { return admJson({ error: '请求格式错误' }, 400) }
-  const ip = validIpText(body && body.ip)
+  const ip = validIpText(body && body.ip) || validCidrText(body && body.ip)
   if (!ip) return admJson({ error: 'IP 格式不正确' }, 400)
   const kv = await gateKv()
   if (!kv) return admJson({ error: '状态存储不可用' }, 503)
   const by = (sess && sess.user) || 'service'
   const had = await riskIpBanClear(kv, env, ip, by)
   let trustUntil = 0
-  const trust = body && body.trust === true
+  const trust = body && body.trust === true && !ip.includes('/')
   if (trust) {
     const cfg = riskAutoBanCfg(env, await settingsOf(env))
     const hours = Math.max(1, Math.min(168, Number(body && body.hours) || cfg.trustHours))
@@ -9208,6 +10378,52 @@ async function handleAdminCrawlerRanges(request, env) {
   return admJson({ ok: true, at, engines: Object.keys(ranges).length, ranges })
 }
 
+async function handleAdminHoneypotHit(request, env) {
+  if (!admServiceOk(request, env)) return admJson({ error: '未授权' }, 401)
+  let body
+  try { body = await request.json() } catch { return admJson({ error: '请求格式错误' }, 400) }
+  const list = Array.isArray(body && body.ips)
+    ? body.ips.slice(0, 2000)
+    : (body && body.ip ? [{ ip: body.ip, hits: body.hits, at: body.at }] : [])
+  if (!list.length) return admJson({ error: '缺少 ips' }, 400)
+  const kv = await gateKv()
+  if (!kv) return admJson({ error: '状态存储不可用' }, 503)
+  if (body && body.action === 'clear') {
+    let cleared = 0
+    for (const raw of list) {
+      const ip = String((raw && raw.ip) || '').trim().replace(/^::ffff:/, '').slice(0, 64)
+      const hash = await riskIpHash(ip)
+      if (!hash) continue
+      try { await kv.delete(RISK_HP_PREFIX + hash) } catch {}
+      riskHpCache.delete(hash)
+      cleared++
+    }
+    return admJson({ ok: true, cleared })
+  }
+  let accepted = 0
+  let skipped = 0
+  let maxUntil = 0
+  const netSeen = new Set()
+  for (const raw of list) {
+    const ip = String((raw && raw.ip) || '').trim().replace(/^::ffff:/, '').slice(0, 64)
+    if (!/^[0-9a-fA-F:.]+$/.test(ip)) { skipped++; continue }
+    const rec = await riskHpHit(kv, ip, { hits: raw && raw.hits, at: raw && raw.at })
+    if (!rec) { skipped++; continue }
+    accepted++
+    maxUntil = Math.max(maxUntil, Number(rec.until) || 0)
+    // 信誉分与网段窗口：蜜罐命中按次数加权（单批封顶 40）。
+    const w = Math.min(40, RISK_REP_WEIGHTS.hp * Math.max(1, Number(raw && raw.hits) || 1))
+    await riskRepAdd(kv, ip, w, 'hp').catch(() => {})
+    if (raw && raw.decoy) await riskRepAdd(kv, ip, RISK_REP_WEIGHTS.decoy, 'decoy').catch(() => {})
+    if (raw && raw.reuse) await riskRepAdd(kv, ip, RISK_REP_WEIGHTS.reuse, 'reuse').catch(() => {})
+  }
+  const netBans = []
+  return admJson({
+    ok: true, accepted, skipped, ttlDays: Math.round(RISK_HP_TTL_MS / 86400000), until: maxUntil,
+    netBans, rep: true,
+  })
+}
+
 /**
  * POST /api/admin/risk/report { source:'ssh'|'oss'|'download'|'mirror'|'site', events:[...] }
  * 观测台的近实时上报入口：事件先入历史风险，再按统一动作线决定“标记/建议限流/封禁”。
@@ -9287,9 +10503,9 @@ async function handleAdminRiskReport(request, env) {
             continue
           }
           if (source === 'download') {
-            // 同一目标文件无论多少分片/并发只算一次；不同目标才累计。
+            // 正常下载的同一目标只算一次；鉴权失败必须逐次累计，否则同一文件的签名爆破永远到不了阈值。
             const target = String(ev.path || '-')
-            if (!downloadTargets.has(target)) {
+            if (!downloadTargets.has(target) || ev.status >= 400) {
               const n = riskServerHitCount(source, sig, ev.n)
               if (n > 0) {
                 downloadTargets.add(target)
@@ -9310,6 +10526,9 @@ async function handleAdminRiskReport(request, env) {
           if (RISK_STRONG_SIGNALS.has(name)) strong.add(name)
         }
         if (!fresh.length) continue
+        // 信誉分按本批命中数加权（封顶 30）；连坐只统计预黑 IP 的业务访问，不在这里观察。
+        const repW = Math.min(30, (source === 'ssh' ? 6 : 3) * Math.max(1, hits))
+        await riskRepAdd(kv, ip, repW, source).catch(() => {})
         const conf = riskCombinedFresh(r.rec || prev, now)
         const decision = riskDecisionOf(conf, strong.size, paths.size, cfg)
         // 登录成功也可：先有失败、后成功，说明可能已被爆破成功。
@@ -9332,12 +10551,13 @@ async function handleAdminRiskReport(request, env) {
         }
         if (!cfg.on || !policy.on || riskIpAllowlisted(env, ip, cfg.allow)) continue
         if (tier !== 'ban') continue
+        const hpRec2 = await riskHpGet(kv, ip).catch(() => null)
         const rec = await riskIpBanApply(kv, env, ip, {
           reason: hardHit ? (invalidHit ? `ssh-invalid:${invalidHits}次` : criticalHit ? `site-critical:${criticalCount}类` : `${source}:${hits}次`) : `risk:${conf}/${strong.size}类`,
           score: Math.min(100, Math.max(conf, Math.round(Math.min(100, hits * 6)))),
           signals: [...strong].slice(0, 8).concat(hardHit ? (invalidHit ? ['ssh_invalid_user', 'ssh_hits'] : criticalHit ? ['site_critical', 'site_hits'] : [`${source}_hits`]) : []),
-          src: source,
-          by: `${source}-report`,
+          src: hpRec2 ? 'honeypot' : source,
+          by: hpRec2 ? 'preban-report' : `${source}-report`,
           fixedMin: policy.min,
           devices: [...devices],
           cfg,
@@ -9366,6 +10586,7 @@ async function handleAdminRiskReport(request, env) {
   }
   await Promise.all(new Array(Math.min(6, entries.length)).fill(0).map(worker))
   await riskIndexPutMany(kv, indexEntries, now)
+  const netBans = []
 
   return admJson({
     ok: true,
@@ -9378,6 +10599,7 @@ async function handleAdminRiskReport(request, env) {
     errors,
     actions,
     tiers: tiers.slice(0, 200),
+    netBans,
   })
 }
 
@@ -9388,9 +10610,11 @@ async function ipDailyAllow(kv, scope, limit, request) {
     const ipHash = (await sha256Hex(reqIp(request))).slice(0, 24)
     const day = new Date().toISOString().slice(0, 10)
     const key = `quota:${scope}:${ipHash}:${day}`
-    const used = Number((await kvJson(kv, key))?.n) || 0
-    if (used >= limit) return false
-    await kvSave(kv, key, { n: used + 1, _exp: Date.now() + 2 * 86400 * 1000 })
+    const next = await kvUpdate(kv, key, (current) => {
+      const used = Number(current?.n) || 0
+      return used >= limit ? undefined : { n: used + 1, _exp: Date.now() + 2 * 86400 * 1000 }
+    })
+    return !!next && Number(next.n) <= limit
   } catch {}
   return true
 }
@@ -9761,6 +10985,12 @@ async function workerFetch(request, env, ctx) {
     const preRisk = isClientApi ? riskSignalsOf(request, url) : {}
     const riskInfo = {}
     const riskCfg = isClientApi ? riskAutoBanCfg(env, await settingsOf(env)) : null
+    const uaText = String(request.headers.get('user-agent') || '').trim()
+    // 蜜罐预黑名单（3 天）：无 UA 后续请求直接封禁；有 UA 时给模型分加权。
+    let hpRec = null
+    if (isClientApi) {
+      try { const kv = await gateKv(); if (kv) hpRec = await riskHpGet(kv, reqIp(request)) } catch {}
+    }
     let mlModel = null
     let mlScore = 0
     let mlSignals = {}
@@ -9774,6 +11004,13 @@ async function workerFetch(request, env, ctx) {
           mlScore = assessed.p
           mlSignals = assessed.signals
           mlTokens = assessed.tokens || []
+          if (hpRec && uaText) {
+            const bonus = riskHpBonus(env, hpRec.hits)
+            if (bonus > 0) {
+              mlScore = Math.min(1, mlScore + bonus / 100)
+              mlSignals.honeypot_hits = `${hpRec.hits}次 +${bonus}`
+            }
+          }
           if (mlScore >= mlModel.high) {
             mlRepeat = riskMlNote(reqIp(request), url.pathname, Date.now())
           }
@@ -9810,8 +11047,52 @@ async function workerFetch(request, env, ctx) {
       return ipBlocked
     }
 
+    // 蜜罐预黑名单：3 天内命中过蜜罐的 IP，后续无 UA 请求直接按自动封禁逻辑处理。
+    if (hpRec && !uaText && riskCfg && riskCfg.on) {
+      try {
+        const kv = await gateKv()
+        const ip = reqIp(request)
+        const ban = await riskIpBanApply(kv, env, ip, {
+          reason: `honeypot-preban:${hpRec.hits}次:no-ua`,
+          score: 100,
+          signals: [`honeypot_hits:${hpRec.hits}`],
+          src: 'honeypot',
+          by: 'auto',
+          cfg: riskCfg,
+        })
+        if (ban && !ban.skipped) {
+          riskInfo.ip_banned = `${ban.reason}:${Number(ban.until) || 0}`
+          if (riskCfg.deviceLink) {
+            const dev = deviceIdOf(request)
+            if (dev) await riskDeviceBanApply(kv, env, dev, { ip, until: ban.until, reason: `linked:${ban.reason}` }).catch(() => {})
+          }
+          recordRisk()
+          return riskIpBanResponse(ban, request, env)
+        }
+      } catch {}
+    }
+
+    // 预黑连坐：同网段多个预黑 IP 访问业务 → 封该网段（非模型处置，不进模型页）。
+    if (hpRec && riskCfg && riskCfg.netOn) {
+      try {
+        const kv2 = await gateKv()
+        if (kv2) {
+          const cidr = riskNetObserve(reqIp(request), 1, Date.now())
+          if (cidr) {
+            const netRec = await riskNetEvaluate(kv2, env, riskCfg, cidr)
+            if (netRec && !netRec.skipped) {
+              riskInfo.ip_banned = `preban-net:${Number(netRec.until) || 0}`
+              recordRisk()
+              return riskIpBanResponse(netRec, request, env)
+            }
+          }
+        }
+      } catch {}
+    }
+
     // 模型高置信 + 规则佐证（或短时多路径重复）→ 立即封禁并拒绝本次请求。
-    const verdict = riskLiveVerdict(env, request, url, mlModel, mlScore, liveSignals, mlRepeat, riskCfg)
+    // 预黑 IP 只走“无 UA 访问主站”这条规则；模型不对蜜罐来源的 IP 直接下封禁。
+    const verdict = hpRec ? null : riskLiveVerdict(env, request, url, mlModel, mlScore, liveSignals, mlRepeat, riskCfg)
     if (verdict) {
       try {
         const kv = await gateKv()
@@ -9902,6 +11183,20 @@ async function routeRequest(request, env, ctx) {
       if (url.pathname === '/api/admin/online' && request.method === 'GET') return handleAdminOnline(request, env)
       if (url.pathname === '/api/admin/risk' && request.method === 'GET') return handleAdminRisk(request, env)
       if (url.pathname === '/api/admin/risk/report' && request.method === 'POST') return handleAdminRiskReport(request, env)
+      if (url.pathname === '/api/admin/honeypot-hit' && request.method === 'POST') return handleAdminHoneypotHit(request, env)
+      if (url.pathname === '/api/admin/honeypot-intake' && request.method === 'POST') return handleAdminHoneypotIntake(request, env)
+      if (url.pathname === '/api/admin/risk/feedback/honeypot' && (request.method === 'GET' || request.method === 'POST')) {
+        return handleAdminHoneypotFeedback(request, env)
+      }
+      if (url.pathname === '/api/admin/risk/feedback/honeypot/merge' && request.method === 'POST') {
+        return handleAdminHoneypotMerge(request, env)
+      }
+      if (url.pathname === '/api/admin/risk/reputation' && request.method === 'GET') {
+        return handleAdminReputation(request, env)
+      }
+      if (url.pathname === '/api/admin/risk/subnets' && request.method === 'GET') {
+        return handleAdminSubnets(request, env)
+      }
       if (url.pathname === '/api/admin/crawler/verify' && request.method === 'POST') return handleAdminCrawlerVerify(request, env)
       if (url.pathname === '/api/admin/crawler/ranges' && (request.method === 'GET' || request.method === 'POST')) {
         return handleAdminCrawlerRanges(request, env)
@@ -9955,8 +11250,14 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/mirror-sign' && request.method === 'GET') {
       return handleMirrorSign(request, env)
     }
+    if (url.pathname === '/api/embed-sign' && request.method === 'GET') {
+      return handleEmbedSign(request, env)
+    }
     if (url.pathname === '/api/icon' && (request.method === 'GET' || request.method === 'HEAD')) {
       return handleIcon(request, env, ctx)
+    }
+    if (url.pathname === '/api/preview' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return handlePreview(request, env)
     }
     if (url.pathname === '/api/dl-ticket' && request.method === 'POST') {
       return handleDlTicket(request, env, ctx)
@@ -10176,10 +11477,10 @@ export async function onRequest(context) {
   try {
     if (kv && req.method === 'POST') {
       const u = new URL(req.url)
-      if (u.pathname === '/api/dl-ticket') {
+      if (u.pathname === '/api/dl-ticket' || u.pathname === '/api/oss-sign' || u.pathname === '/api/submit') {
         const cfg = (await kvJson(kv, KV_CFG)) || {}
         const last = (cfg.lastGc && Number(cfg.lastGc.at)) || 0
-        if (Date.now() - last > 20 * 60 * 1000) {
+        if (Date.now() - last > 5 * 60 * 1000) {
           cfg.lastGc = { at: Date.now(), lazy: true }
           await kvSave(kv, KV_CFG, cfg)
           ctx.waitUntil(runGc(env, { dry: false }).catch(() => {}))
@@ -10187,5 +11488,43 @@ export async function onRequest(context) {
       }
     }
   } catch (err) {}
-  return workerFetch(req, env, ctx)
+  const started = Date.now()
+  const url0 = new URL(req.url)
+  const h = req.headers
+  const rid = h.get('eo-request-id') || h.get('x-request-id') ||
+    (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : String(started))
+  const base = {
+    rid,
+    m: req.method,
+    p: logPath(url0.pathname),
+    ip: h.get('eo-connecting-ip') || h.get('true-client-ip') || h.get('x-real-ip') || '',
+    cty: h.get('eo-country') || h.get('x-eo-country') || '',
+    ua: (h.get('user-agent') || '').slice(0, 300),
+    ref: (h.get('referer') || '').slice(0, 300),
+  }
+  // ECS 适配层会自己记一条带真实 IP 的请求日志；这里关掉，避免同一请求出两行。
+  const reqLog = String(env.CSH_EDGE_REQLOG ?? '1') !== '0'
+  try {
+    const res = await workerFetch(req, env, ctx)
+    // /api/* 与所有 4xx/5xx 全量记录，静态资源正常请求按 1/10 抽样
+    const sample = rid ? rid.charCodeAt(rid.length - 1) % 10 === 0 : true
+    if (reqLog && (url0.pathname.startsWith('/api/') || res.status >= 400 || sample)) {
+      const lvl = res.status >= 500 ? 'error' : res.status >= 400 ? 'warn' : 'info'
+      edgeLog(lvl, 'req', { ...base, st: res.status, ms: Date.now() - started })
+    }
+    return res
+  } catch (err) {
+    if (reqLog) {
+      edgeLog('error', 'req-error', {
+        ...base,
+        st: 500,
+        ms: Date.now() - started,
+        err: String((err && err.message) || err).slice(0, 500),
+      })
+    }
+    throw err
+  }
 }
+
+// 纯函数供独立 Node 回归测试使用，不改变线上仅 onRequest 的调用方式。
+export { collectOssKeys, gcMinutesForKey, normalizePreviewUrl, normalizePreviews, ossKeyOfUrl, previewHeadCheck, previewKeyOk }
