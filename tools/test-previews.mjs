@@ -26,6 +26,7 @@ const env = {
   CSH_LICENSE_SECRET: 'test-license-secret',
   CSH_BUILD_SECRET: 'test-build-secret',
   CSH_LIC_ENFORCE: 'false',
+  CSH_LIC_ENFORCE_AT: '',
   OSS_ACCESS_KEY_ID: 'test-access-key',
   OSS_ACCESS_KEY_SECRET: 'test-secret',
   OSS_BUCKET: 'test-bucket',
