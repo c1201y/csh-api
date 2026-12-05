@@ -7137,6 +7137,93 @@ function riskMlNote(ip, path, now) {
   return { n: entry.n, paths: entry.paths.size }
 }
 
+
+// ── 行为纹理签名：同一自动化脚本即使换 IP/设备，请求头形状和路径类通常不变 ──
+const RISK_TEXTURE_WINDOW_MS = 5 * 60 * 1000
+const RISK_TEXTURE_BLOCK_MS = 5 * 60 * 1000
+const RISK_TEXTURE_MIN_IPS = 30
+const RISK_TEXTURE_MIN_PATHS = 6
+const RISK_TEXTURE_MAX = 5000
+const RISK_TEXTURE_IGNORED_HEADERS = new Set([
+  'host', 'connection', 'x-forwarded-for', 'x-real-ip', 'eo-connecting-ip',
+  'cf-connecting-ip', 'true-client-ip', 'x-request-id', 'cf-ray', 'eo-log-uuid',
+])
+const riskTextureState = new Map()
+
+function riskTextureClenBucket(raw) {
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0) return 'none'
+  const edges = [0, 16, 64, 256, 1024, 4096, 16384, 65536, 262144]
+  let i = 0
+  while (i + 1 < edges.length && n >= edges[i + 1]) i++
+  return `${edges[i]}+`
+}
+
+/** 只生成内存签名，不落盘、不读取蜜罐数据。 */
+function riskTextureOf(request, url) {
+  const order = []
+  const names = []
+  const values = {}
+  for (const [rawName, rawValue] of request.headers) {
+    const name = String(rawName || '').toLowerCase()
+    if (!name || RISK_TEXTURE_IGNORED_HEADERS.has(name)) continue
+    order.push(name)
+    names.push(name)
+    if (values[name] === undefined) values[name] = String(rawValue || '').slice(0, 160)
+  }
+  names.sort()
+  const ua = String(request.headers.get('user-agent') || '')
+  const accept = String(request.headers.get('accept') || '').slice(0, 160)
+  const alang = String(request.headers.get('accept-language') || '').slice(0, 120)
+  const secch = String(request.headers.get('sec-ch-ua') || '').slice(0, 160)
+  const ctype = String(request.headers.get('content-type') || '').toLowerCase().slice(0, 100)
+  const clen = riskTextureClenBucket(request.headers.get('content-length'))
+  const path = String(url.pathname || '')
+  const pathClass = path.split('/').filter(Boolean).slice(0, 3).join('/') || '/'
+  const surface = riskSurfaceOf(path)
+  const method = String(request.method || 'GET').toUpperCase()
+  const hord = riskFnv(order.join(','))
+  const hset = riskFnv(names.join(','))
+  const sig = riskFnv([ua, hord, hset, accept, alang, secch, ctype, clen, method, pathClass, surface].join('\u0001'))
+  const referer = !!request.headers.get('referer')
+  const origin = !!request.headers.get('origin')
+  const device = deviceIdOf(request)
+  const suspicious = !device && (!referer && !origin || RISK_PROBE_RE.test(path) || !ua)
+  return { sig, suspicious, ua: ua.slice(0, 120) }
+}
+
+function riskTextureBlocked(sig, now) {
+  const e = riskTextureState.get(sig)
+  if (!e) return 0
+  if (e.until > now) return e.until
+  if (now - e.at > RISK_TEXTURE_WINDOW_MS * 2) riskTextureState.delete(sig)
+  return 0
+}
+
+function riskTextureObserve(texture, ip, path, now) {
+  if (!texture || !ip || ip === 'unknown') return
+  let e = riskTextureState.get(texture.sig)
+  if (!e || now - e.at > RISK_TEXTURE_WINDOW_MS) {
+    e = { at: now, ips: new Set(), paths: new Set(), suspicious: false, until: 0, ua: texture.ua, sig: texture.sig }
+    riskTextureState.set(texture.sig, e)
+  }
+  e.at = now
+  if (e.ips.size < 256) e.ips.add(ip)
+  if (e.paths.size < 64) e.paths.add(riskFnv(String(path || '/').slice(0, 220)))
+  if (texture.suspicious) e.suspicious = true
+  if (!e.until && e.suspicious && e.ips.size >= RISK_TEXTURE_MIN_IPS && e.paths.size >= RISK_TEXTURE_MIN_PATHS) {
+    e.until = now + RISK_TEXTURE_BLOCK_MS
+    console.warn(`[risk] texture global block sig=${e.sig} ips=${e.ips.size} paths=${e.paths.size} ua=${e.ua.slice(0, 80)}`)
+  }
+  if (riskTextureState.size > RISK_TEXTURE_MAX) {
+    for (const [k, v] of riskTextureState) {
+      if (now - v.at <= RISK_TEXTURE_WINDOW_MS) continue
+      riskTextureState.delete(k)
+      if (riskTextureState.size <= RISK_TEXTURE_MAX * 0.8) break
+    }
+  }
+}
+
 function riskBanMinutes(base, level, max) {
   const d = base * Math.pow(3, Math.min(2, Math.max(0, level)))
   return Math.max(1, Math.min(max, Math.round(d)))
@@ -10984,6 +11071,19 @@ async function workerFetch(request, env, ctx) {
     const preRisk = isClientApi ? riskSignalsOf(request, url) : {}
     const riskInfo = {}
     const riskCfg = isClientApi ? riskAutoBanCfg(env, await settingsOf(env)) : null
+    const texture = isClientApi ? riskTextureOf(request, url) : null
+    if (texture) {
+      const textureNow = Date.now()
+      const textureUntil = riskTextureBlocked(texture.sig, textureNow)
+      if (textureUntil > textureNow) {
+        return json({
+          error: '检测到自动化流量，已临时全局拦截，请稍后再试',
+          code: 'csh_texture_blocked',
+          retryAfter: Math.max(1, Math.ceil((textureUntil - textureNow) / 1000)),
+        }, 429, request, env)
+      }
+      riskTextureObserve(texture, reqIp(request), url.pathname, textureNow)
+    }
     const uaText = String(request.headers.get('user-agent') || '').trim()
     // 蜜罐预黑名单（3 天）：无 UA 后续请求直接封禁；有 UA 时给模型分加权。
     let hpRec = null
