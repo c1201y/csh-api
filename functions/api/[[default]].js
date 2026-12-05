@@ -4957,6 +4957,191 @@ async function handleAnnounceList(request, env) {
 
 const LIC_ACTIVATE_PATH = '/api/license/activate'
 
+// ── 浏览器 JS 挑战（仅页面导航，API/资源不走这里）────────────────────
+const CHALLENGE_COOKIE = 'csh_clr'
+const CHALLENGE_TTL_MS = 10 * 60 * 1000
+const CHALLENGE_MARK_MS = 10 * 60 * 1000
+const CHALLENGE_NONCE_MS = 2 * 60 * 1000
+const CHALLENGE_DIFFICULTY = 16
+const challengeMarks = new Map()
+const challengeFails = new Map()
+const challengeRl = new Map()
+
+function challengeSecret(env) {
+  return String((env && (env.CSH_CHALLENGE_SECRET || env.CSH_LICENSE_SECRET)) || '')
+}
+
+function challengeEqual(a, b) {
+  const x = String(a || ''), y = String(b || '')
+  if (x.length !== y.length) return false
+  let out = 0
+  for (let i = 0; i < x.length; i++) out |= x.charCodeAt(i) ^ y.charCodeAt(i)
+  return out === 0
+}
+
+function challengeB64(text) {
+  return btoa(String(text)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+function challengeUnb64(text) {
+  let s = String(text || '').replace(/-/g, '+').replace(/_/g, '/')
+  while (s.length % 4) s += '='
+  return atob(s)
+}
+
+async function challengeSign(env, payload) {
+  const secret = challengeSecret(env)
+  if (!secret) return ''
+  const body = challengeB64(payload)
+  const sig = toHex(await hmacSha256(new TextEncoder().encode(secret), body))
+  return `${body}.${sig}`
+}
+
+async function challengeRead(env, token) {
+  const secret = challengeSecret(env)
+  if (!secret || !token) return null
+  const i = token.lastIndexOf('.')
+  if (i < 1) return null
+  const body = token.slice(0, i)
+  const sig = token.slice(i + 1)
+  const want = toHex(await hmacSha256(new TextEncoder().encode(secret), body))
+  if (!challengeEqual(sig, want)) return null
+  try {
+    const obj = JSON.parse(challengeUnb64(body))
+    return obj && obj.e > Date.now() ? obj : null
+  } catch {
+    return null
+  }
+}
+
+function challengeCookie(request) {
+  for (const part of String(request.headers.get('cookie') || '').split(';')) {
+    const at = part.indexOf('=')
+    if (at < 0) continue
+    if (part.slice(0, at).trim() === CHALLENGE_COOKIE) return part.slice(at + 1).trim()
+  }
+  return ''
+}
+
+function challengeMark(ip, score) {
+  const key = String(ip || '')
+  if (!key || key === 'unknown') return
+  challengeMarks.set(key, { until: Date.now() + CHALLENGE_MARK_MS, score: Number(score) || 0 })
+  if (challengeMarks.size > 5000) {
+    const now = Date.now()
+    for (const [k, v] of challengeMarks) {
+      if (v.until <= now) challengeMarks.delete(k)
+      if (challengeMarks.size <= 4000) break
+    }
+  }
+}
+
+function challengeNeeded(ip, env) {
+  if (String((env && env.CSH_CHALLENGE_FORCE) || '') === '1') return true
+  const rec = challengeMarks.get(String(ip || ''))
+  return !!rec && rec.until > Date.now()
+}
+
+function challengeRate(ip, kind, perMinute, globalPerMinute) {
+  const minute = Math.floor(Date.now() / 60000)
+  const key = `${kind}:${ip}:${minute}`
+  const gkey = `${kind}:__global__:${minute}`
+  let rec = challengeRl.get(key)
+  if (!rec) { rec = { n: 0 }; challengeRl.set(key, rec) }
+  let global = challengeRl.get(gkey)
+  if (!global) { global = { n: 0 }; challengeRl.set(gkey, global) }
+  if (rec.n >= perMinute || global.n >= globalPerMinute) return false
+  rec.n++
+  global.n++
+  if (challengeRl.size > 10000) {
+    for (const [k, v] of challengeRl) {
+      if (!k.endsWith(`:${minute}`)) challengeRl.delete(k)
+      if (challengeRl.size <= 8000) break
+    }
+  }
+  return true
+}
+
+function challengeFail(ip, now = Date.now()) {
+  const key = String(ip || '')
+  if (!key || key === 'unknown') return 0
+  let rec = challengeFails.get(key)
+  if (!rec || now - rec.at > CHALLENGE_MARK_MS) rec = { n: 0, at: now, until: 0 }
+  rec.n++
+  rec.at = now
+  if (rec.n >= 3) rec.until = now + 5 * 60 * 1000
+  challengeFails.set(key, rec)
+  return rec.until
+}
+
+function challengeBlocked(ip, now = Date.now()) {
+  const rec = challengeFails.get(String(ip || ''))
+  return !!rec && rec.until > now
+}
+
+function challengeHtml() {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>安全验证</title>
+<style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#f6f6f6;color:#201f1e;font:15px/1.6 "Segoe UI",system-ui,sans-serif}.box{width:min(520px,86vw);padding:28px;border:1px solid rgba(0,0,0,.12);border-radius:8px;background:#fff;box-shadow:0 8px 28px rgba(0,0,0,.08)}h1{font-size:20px;margin:0 0 10px}p{margin:0;color:#605e5c}.bar{height:4px;background:#0f6cbd;width:0;transition:width .2s;margin-top:18px;border-radius:2px}.msg{margin-top:10px;font-size:13px;color:#a4262c;min-height:20px}</style></head><body><div class="box"><h1>正在验证浏览器</h1><p>这是防止自动化脚本的短时验证，完成后会自动返回页面。</p><div class="bar" id="bar"></div><div class="msg" id="msg"></div></div>
+<script>(async function(){var msg=document.getElementById('msg'),bar=document.getElementById('bar');function fail(t){msg.textContent=t||'验证失败，请刷新重试'}function bits(a){var n=0;for(var i=0;i<a.length;i++){var b=parseInt(a[i],16);if(b===0){n+=4;continue}if(b<2)n+=3;else if(b<4)n+=2;else if(b<8)n+=1;break}return n}try{var r=await fetch('/api/challenge/nonce',{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw new Error('nonce '+r.status);var d=await r.json();var i=0,h='';while(i<2000000){var buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(d.nonce+':'+i));var a=Array.from(new Uint8Array(buf)).map(function(x){return x.toString(16).padStart(2,'0')}).join('');if(bits(a)>=d.difficulty){h=a;break}i++;if(i%256===0)bar.style.width=Math.min(92,(i/50000)*100)+'%'}if(!h)throw new Error('计算超时');bar.style.width='96%';var v=await fetch('/api/challenge/verify',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({nonce:d.nonce,counter:String(i)})});if(!v.ok)throw new Error('verify '+v.status);bar.style.width='100%';location.reload()}catch(e){fail(e&&e.message)}})();</script></body></html>`
+}
+
+async function handleChallenge(request, env, url) {
+  const ip = reqIp(request)
+  const path = url.pathname
+  if (path === '/api/challenge/page') {
+    return new Response(challengeHtml(), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } })
+  }
+  if (path === '/api/challenge/check') {
+    const token = await challengeRead(env, challengeCookie(request))
+    if (token && token.k === 'c') {
+      const [ih, uh] = await Promise.all([sha256Hex(ip), sha256Hex(String(request.headers.get('user-agent') || ''))])
+      if (token.i === ih && token.u === uh) return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
+    }
+    const ua = String(request.headers.get('user-agent') || '')
+    if (crawlerEngineOfUa(ua)) return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
+    if (challengeBlocked(ip)) return new Response(null, { status: 429, headers: { 'Cache-Control': 'no-store', 'Retry-After': '300' } })
+    if (challengeNeeded(ip, env)) return new Response(null, { status: 428, headers: { 'Cache-Control': 'no-store' } })
+    return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
+  }
+  if (path === '/api/challenge/nonce') {
+    if (!challengeRate(ip, 'nonce', 20, 600)) return json({ error: '请求过于频繁' }, 429, request, env)
+    if (!challengeSecret(env)) return json({ error: '挑战服务未配置' }, 503, request, env)
+    const payload = { k: 'n', e: Date.now() + CHALLENGE_NONCE_MS, d: CHALLENGE_DIFFICULTY, r: crypto.randomUUID() }
+    const nonce = await challengeSign(env, JSON.stringify(payload))
+    return json({ nonce, difficulty: payload.d, exp: payload.e }, 200, request, env)
+  }
+  if (path === '/api/challenge/verify' && request.method === 'POST') {
+    if (!challengeRate(ip, 'verify', 10, 300)) return json({ error: '请求过于频繁' }, 429, request, env)
+    if (challengeBlocked(ip)) return json({ error: '验证失败次数过多，请稍后再试' }, 429, request, env)
+    let body = {}
+    try { body = JSON.parse((await readBody(request, 8 * 1024)).toString('utf8')) || {} } catch { return json({ error: '请求格式错误' }, 400, request, env) }
+    const nonce = String(body.nonce || '')
+    const counter = String(body.counter || '')
+    const n = await challengeRead(env, nonce)
+    if (!n || n.k !== 'n' || !/^\\d{1,9}$/.test(counter)) { challengeFail(ip); return json({ error: '挑战已过期' }, 403, request, env) }
+    const hash = await sha256Hex(`${nonce}:${counter}`)
+    let zeroBits = 0
+    for (const ch of hash) {
+      const b = parseInt(ch, 16)
+      if (b === 0) { zeroBits += 4; continue }
+      if (b < 2) zeroBits += 3
+      else if (b < 4) zeroBits += 2
+      else if (b < 8) zeroBits += 1
+      break
+    }
+    if (zeroBits < Number(n.d) || zeroBits < CHALLENGE_DIFFICULTY) { challengeFail(ip); return json({ error: '验证未通过' }, 403, request, env) }
+    const ua = String(request.headers.get('user-agent') || '')
+    const [ih, uh] = await Promise.all([sha256Hex(ip), sha256Hex(ua)])
+    const token = await challengeSign(env, JSON.stringify({ k: 'c', e: Date.now() + CHALLENGE_TTL_MS, i: ih, u: uh }))
+    const domain = String((env && env.CSH_COOKIE_DOMAIN) || '')
+    const cookie = [`${CHALLENGE_COOKIE}=${token}`, 'Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax', `Max-Age=${Math.floor(CHALLENGE_TTL_MS / 1000)}`]
+    if (domain) cookie.push(`Domain=${domain}`)
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Set-Cookie': cookie.join('; ') } })
+  }
+  return json({ error: 'Not Found' }, 404, request, env)
+}
+
+
 // 需要校验的路由。mirror-sign / dl / dl-ticket / icon / status 不在此列：
 // 网页端与下载链路也在用，且下载侧另有票据与限额。
 const LIC_GATED_PREFIXES = ['/api/submit', '/api/echocave', '/api/feedback', '/api/oss-sign', '/api/announce/']
@@ -11121,6 +11306,9 @@ async function workerFetch(request, env, ctx) {
           mlScore = assessed.p
           mlSignals = assessed.signals
           mlTokens = assessed.tokens || []
+          if (texture && mlScore >= 0.72 && mlScore < (Number(mlModel.high) || 0.9)) {
+            challengeMark(reqIp(request), mlScore)
+          }
           if (mlScore >= mlModel.high) {
             mlRepeat = riskMlNote(reqIp(request), url.pathname, Date.now())
           }
@@ -11342,6 +11530,7 @@ async function routeRequest(request, env, ctx) {
     }
 
     if (url.pathname === '/api/status' && request.method === 'GET') return handleStatus(request, env)
+    if (url.pathname.startsWith('/api/challenge/')) return handleChallenge(request, env, url)
     if (url.pathname === LIC_ACTIVATE_PATH && request.method === 'POST') return handleLicenseActivate(request, env)
     if (url.pathname === '/api/ping' && (request.method === 'GET' || request.method === 'POST')) {
       return handlePing(request, env)
