@@ -7142,6 +7142,7 @@ function riskMlNote(ip, path, now) {
 const RISK_TEXTURE_WINDOW_MS = 5 * 60 * 1000
 const RISK_TEXTURE_BLOCK_MS = 5 * 60 * 1000
 const RISK_TEXTURE_MIN_IPS = 30
+const RISK_TEXTURE_MIN_NETS = 10
 const RISK_TEXTURE_MIN_PATHS = 6
 const RISK_TEXTURE_MAX = 5000
 const RISK_TEXTURE_IGNORED_HEADERS = new Set([
@@ -7149,6 +7150,21 @@ const RISK_TEXTURE_IGNORED_HEADERS = new Set([
   'cf-connecting-ip', 'true-client-ip', 'x-request-id', 'cf-ray', 'eo-log-uuid',
 ])
 const riskTextureState = new Map()
+
+function riskTextureNet(ip) {
+  let text = String(ip || '').trim().toLowerCase()
+  if (!text) return ''
+  if (text.startsWith('::ffff:')) text = text.slice(7)
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(text)) {
+    const p = text.split('.')
+    return `v4:${p[0]}.${p[1]}.${p[2]}/24`
+  }
+  if (text.includes(':')) {
+    const p = text.split(':').filter(Boolean)
+    return `v6:${p.slice(0, 3).join(':')}/48`
+  }
+  return ''
+}
 
 function riskTextureClenBucket(raw) {
   const n = Number(raw)
@@ -7204,16 +7220,18 @@ function riskTextureObserve(texture, ip, path, now) {
   if (!texture || !ip || ip === 'unknown') return
   let e = riskTextureState.get(texture.sig)
   if (!e || now - e.at > RISK_TEXTURE_WINDOW_MS) {
-    e = { at: now, ips: new Set(), paths: new Set(), suspicious: false, until: 0, ua: texture.ua, sig: texture.sig }
+    e = { at: now, ips: new Set(), nets: new Set(), paths: new Set(), suspicious: false, until: 0, ua: texture.ua, sig: texture.sig }
     riskTextureState.set(texture.sig, e)
   }
   e.at = now
   if (e.ips.size < 256) e.ips.add(ip)
+  const net = riskTextureNet(ip)
+  if (net && e.nets.size < 128) e.nets.add(net)
   if (e.paths.size < 64) e.paths.add(riskFnv(String(path || '/').slice(0, 220)))
   if (texture.suspicious) e.suspicious = true
-  if (!e.until && e.suspicious && e.ips.size >= RISK_TEXTURE_MIN_IPS && e.paths.size >= RISK_TEXTURE_MIN_PATHS) {
+  if (!e.until && e.suspicious && e.ips.size >= RISK_TEXTURE_MIN_IPS && e.nets.size >= RISK_TEXTURE_MIN_NETS && e.paths.size >= RISK_TEXTURE_MIN_PATHS) {
     e.until = now + RISK_TEXTURE_BLOCK_MS
-    console.warn(`[risk] texture global block sig=${e.sig} ips=${e.ips.size} paths=${e.paths.size} ua=${e.ua.slice(0, 80)}`)
+    console.warn(`[risk] texture global block sig=${e.sig} ips=${e.ips.size} nets=${e.nets.size} paths=${e.paths.size} ua=${e.ua.slice(0, 80)}`)
   }
   if (riskTextureState.size > RISK_TEXTURE_MAX) {
     for (const [k, v] of riskTextureState) {
