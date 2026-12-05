@@ -5114,7 +5114,7 @@ async function handleChallenge(request, env, url) {
     if (!challengeRate(ip, 'verify', 10, 300)) return json({ error: '请求过于频繁' }, 429, request, env)
     if (challengeBlocked(ip)) return json({ error: '验证失败次数过多，请稍后再试' }, 429, request, env)
     let body = {}
-    try { body = JSON.parse((await readBody(request, 8 * 1024)).toString('utf8')) || {} } catch { return json({ error: '请求格式错误' }, 400, request, env) }
+    try { body = (await request.json()) || {} } catch { return json({ error: '请求格式错误' }, 400, request, env) }
     const nonce = String(body.nonce || '')
     const counter = String(body.counter || '')
     const n = await challengeRead(env, nonce)
