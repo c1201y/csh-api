@@ -5302,9 +5302,26 @@ function reqIp(request) {
 }
 
 /** 客户端设备码：与 deviceIdOk 同一形态，避免把任意头写进存储键。 */
+let DEVICE_KEY_MODE = 'device'
+const DEVICE_ALIAS_PREFIX = 'dev:alias:'
+
 function deviceIdOf(request) {
-  const raw = String(request.headers.get('x-csh-did') || request.headers.get('x-csh-device') || '').trim()
-  return deviceIdOk(raw) ? raw : ''
+  const did = String(request.headers.get('x-csh-did') || '').trim()
+  const dev = String(request.headers.get('x-csh-device') || '').trim()
+  const pick = (v) => (deviceIdOk(v) ? v : '')
+  // Device 作为“人”的主键，Did 作为硬件信号/别名；CSH_DEVICE_KEY=did 可回滚。
+  if (DEVICE_KEY_MODE === 'did') return pick(did) || pick(dev)
+  return pick(dev) || pick(did)
+}
+
+async function rememberDeviceAlias(kv, did, dev, now) {
+  if (!kv || !deviceIdOk(did) || !deviceIdOk(dev) || did === dev) return
+  const exp = now + 90 * 24 * 3600 * 1000
+  for (const [key, value] of [[did, dev], [dev, did]]) {
+    const k = DEVICE_ALIAS_PREFIX + key
+    const prev = await kvJson(kv, k).catch(() => null)
+    if (!prev || prev.v !== value) await kvSave(kv, k, { v: value, at: now, _exp: exp })
+  }
 }
 
 /** 定长比较，避免按字符提前返回泄漏密码前缀。 */
@@ -5514,9 +5531,9 @@ function deviceIdOk(device) {
 }
 
 async function licTouchDevice(env, request) {
-  const device = String(
-    request.headers.get('x-csh-did') || request.headers.get('x-csh-device') || ''
-  ).slice(0, 64)
+  const did = String(request.headers.get('x-csh-did') || '').trim().slice(0, 64)
+  const dev = String(request.headers.get('x-csh-device') || '').trim().slice(0, 64)
+  const device = deviceIdOf(request)
   if (!deviceIdOk(device)) return
 
   const kv = await gateKv()
@@ -5532,6 +5549,9 @@ async function licTouchDevice(env, request) {
 
   const prev = await kvJson(kv, LIC_DEVICE_KEY + device)
   const lastAt = Number(prev && prev.at) || 0
+  if (did && dev && did !== dev && (!prev || prev.did !== did || prev.dev !== dev)) {
+    try { await rememberDeviceAlias(kv, did, dev, now) } catch {}
+  }
 
   // 在线状态与档案刷新解耦：在线判定要分钟级精度，档案只记首次出现与构建号。
   try {
@@ -5553,6 +5573,8 @@ async function licTouchDevice(env, request) {
   }
 
   const rec = prev || { tail: '', serial: 0 }
+  if (did) rec.did = did
+  if (dev) rec.dev = dev
   if (!Number(rec.first) || Number(rec.first) > now) rec.first = now
   rec.at = now
   rec._exp = now + 400 * 24 * 3600 * 1000
@@ -11774,6 +11796,7 @@ const ENV_DEFAULTS = {
 
 export async function onRequest(context) {
   const env = Object.assign({}, ENV_DEFAULTS, context.env || {})
+  DEVICE_KEY_MODE = String(env.CSH_DEVICE_KEY || 'device').toLowerCase() === 'did' ? 'did' : 'device'
   const kv = await gateKv()
   env.DL_GATE = makeGate(kv)
   const ctx = {
