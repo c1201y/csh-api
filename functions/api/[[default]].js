@@ -5900,6 +5900,9 @@ const RISK_SURFACE = new Map([
   ['/api/feedback', 'site'],
   ['/api/echocave', 'site'],
   ['/api/status', 'site'],
+  ['/api/license/activate', 'site'],
+  ['/api/embed-sign', 'site'],
+  ['/api/ping', 'site'],
 ])
 
 function riskSurfaceOf(pathname) {
@@ -5907,6 +5910,7 @@ function riskSurfaceOf(pathname) {
   const hit = RISK_SURFACE.get(p)
   if (hit) return hit
   if (p.startsWith('/api/admin/')) return 'admin'
+  if (p.startsWith('/api/announce/') || p.startsWith('/api/workspace/')) return 'site'
   return p.startsWith('/api/') ? 'other' : ''
 }
 
@@ -7685,12 +7689,8 @@ async function riskHpfbMerge(kv, env, opts = {}) {
   for (let i = 0; i < RISK_HPFB_CHUNKS; i++) {
     try { await kvSave(kv, RISK_HPFB_PREFIX + i, { at: now, items: [] }) } catch {}
   }
-  let learn = null
-  if (moved > 0 && wantLearn) {
-    try { learn = await riskLearnRun(kv, env, { auto: true, by: 'honeypot-batch', force: false }) } catch (e) {
-      learn = { ok: false, error: String(e && e.message || e).slice(0, 120) }
-    }
-  }
+  const learn = null
+  // 蜜罐样本只进入独立反馈，不触发模型训练。
   const result = { at: now, processed, moved, duplicate, learn: learn && { ok: !!learn.ok, skipped: learn.skipped, error: learn.error } }
   await kvSave(kv, RISK_HPFB_META_KEY, {
     ...meta, w: 0, pending: 0, merged: meta.merged + processed, lastMergeAt: now, lastResult: result, at: now,
@@ -9173,7 +9173,8 @@ async function riskLearnRun(kv, env, opts) {
   const model = await riskMlModel()
   if (!model) return { ok: false, error: '模型未加载' }
 
-  const list = await riskFeedbackList(kv, RISK_FB_CHUNKS * RISK_FB_CHUNK_CAP)
+  const feedback = await riskFeedbackList(kv, RISK_FB_CHUNKS * RISK_FB_CHUNK_CAP)
+  const list = { ...feedback, items: feedback.items.filter((x) => x && x.src !== 'honeypot') }
   const meta = await riskFeedbackMeta(kv)
   if (!force && list.items.length < cfg.learnMin) {
     return { ok: true, skipped: 'few', samples: list.items.length, min: cfg.learnMin, pending: list.items.length }
@@ -10959,8 +10960,6 @@ async function workerFetch(request, env, ctx) {
 
     const url = new URL(request.url)
 
-    if (url.pathname === LIC_ACTIVATE_PATH) return handleLicenseActivate(request, env)
-
     let isClientApi = url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/admin/')
 
     // 搜索引擎蜘蛛（官方 IP 段 / DNS 已验证）不参与限流、模型评分与自动封禁。
@@ -11004,13 +11003,6 @@ async function workerFetch(request, env, ctx) {
           mlScore = assessed.p
           mlSignals = assessed.signals
           mlTokens = assessed.tokens || []
-          if (hpRec && uaText) {
-            const bonus = riskHpBonus(env, hpRec.hits)
-            if (bonus > 0) {
-              mlScore = Math.min(1, mlScore + bonus / 100)
-              mlSignals.honeypot_hits = `${hpRec.hits}次 +${bonus}`
-            }
-          }
           if (mlScore >= mlModel.high) {
             mlRepeat = riskMlNote(reqIp(request), url.pathname, Date.now())
           }
@@ -11232,6 +11224,7 @@ async function routeRequest(request, env, ctx) {
     }
 
     if (url.pathname === '/api/status' && request.method === 'GET') return handleStatus(request, env)
+    if (url.pathname === LIC_ACTIVATE_PATH && request.method === 'POST') return handleLicenseActivate(request, env)
     if (url.pathname === '/api/ping' && (request.method === 'GET' || request.method === 'POST')) {
       return handlePing(request, env)
     }
