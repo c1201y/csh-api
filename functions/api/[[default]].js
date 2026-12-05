@@ -5092,6 +5092,8 @@ async function handleChallenge(request, env, url) {
     return new Response(challengeHtml(), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } })
   }
   if (path === '/api/challenge/check') {
+    const scope = String((env && env.CSH_CHALLENGE_SCOPE) || 'all')
+    if (scope === 'v6' && !ip.includes(':')) return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
     const token = await challengeRead(env, challengeCookie(request))
     if (token && token.k === 'c') {
       const [ih, uh] = await Promise.all([sha256Hex(ip), sha256Hex(String(request.headers.get('user-agent') || ''))])
