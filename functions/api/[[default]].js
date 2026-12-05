@@ -5099,8 +5099,8 @@ async function handleChallenge(request, env, url) {
     }
     const ua = String(request.headers.get('user-agent') || '')
     if (crawlerEngineOfUa(ua)) return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
-    if (challengeBlocked(ip)) return new Response(null, { status: 429, headers: { 'Cache-Control': 'no-store', 'Retry-After': '300' } })
-    if (challengeNeeded(ip, env)) return new Response(null, { status: 428, headers: { 'Cache-Control': 'no-store' } })
+    if (challengeBlocked(ip)) return new Response(null, { status: 401, headers: { 'Cache-Control': 'no-store' } })
+    if (challengeNeeded(ip, env)) return new Response(null, { status: 401, headers: { 'Cache-Control': 'no-store' } })
     return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
   }
   if (path === '/api/challenge/nonce') {
