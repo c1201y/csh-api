@@ -155,6 +155,9 @@ const ICON_EDGE_TTL = 604800
 const PREVIEW_PREFIX = 'preview'
 const PREVIEW_ORPHAN_MINUTES = 15
 const PREVIEW_MAX_BYTES = 5 * 1024 * 1024
+const PREVIEW_MAX_DIMENSION = 8192
+const PREVIEW_MAX_PIXELS = 40 * 1000 * 1000
+const PREVIEW_HEADER_BYTES = 64 * 1024
 const MAX_PREVIEWS_PER_APP = 5
 const PREVIEW_URL_MAX = 2048
 const PREVIEW_API_ORIGIN = 'https://api.classsoftwarehub.cn'
@@ -288,6 +291,85 @@ function sniffImage(bytes) {
   if (at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return 'image/webp'
   if (at(0, [0x00, 0x00, 0x01, 0x00])) return 'image/x-icon'
   return ''
+}
+
+function previewU16BE(b, o) {
+  return (b[o] << 8) | b[o + 1]
+}
+function previewU32BE(b, o) {
+  return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0
+}
+function previewU16LE(b, o) {
+  return b[o] | (b[o + 1] << 8)
+}
+function previewU32LE(b, o) {
+  return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0
+}
+
+/** 只从文件头读尺寸；未知/损坏格式返回 null，交给魔数校验决定是否放行。 */
+function previewDimensionsOf(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  const n = b.length
+  if (n >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+    return { width: previewU32BE(b, 16), height: previewU32BE(b, 20) }
+  }
+  if (n >= 10 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
+    return { width: previewU16LE(b, 6), height: previewU16LE(b, 8) }
+  }
+  if (n >= 26 && b[0] === 0x42 && b[1] === 0x4d) {
+    const width = previewU32LE(b, 18) | 0
+    const height = Math.abs(previewU32LE(b, 22) | 0)
+    if (width > 0 && height > 0) return { width, height }
+  }
+  if (n >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2
+    while (i + 3 < n) {
+      if (b[i] !== 0xff) { i += 1; continue }
+      while (i < n && b[i] === 0xff) i += 1
+      if (i >= n) break
+      const marker = b[i++]
+      if (marker === 0xd8 || marker === 0x01 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) continue
+      if (i + 1 >= n) break
+      const len = previewU16BE(b, i)
+      if (len < 2 || i + len > n) break
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (i + 7 < n) return { width: previewU16BE(b, i + 5), height: previewU16BE(b, i + 3) }
+        break
+      }
+      i += len
+    }
+  }
+  if (n >= 30 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+    const fourcc = String.fromCharCode(b[12], b[13], b[14], b[15])
+    if (fourcc === 'VP8X') {
+      return {
+        width: 1 + b[24] + (b[25] << 8) + (b[26] << 16),
+        height: 1 + b[27] + (b[28] << 8) + (b[29] << 16),
+      }
+    }
+    if (fourcc === 'VP8L' && n >= 25 && b[20] === 0x2f) {
+      const bits = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24)
+      return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >>> 14) & 0x3fff) }
+    }
+    if (fourcc === 'VP8 ' && n >= 30 && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) {
+      return { width: previewU16LE(b, 26) & 0x3fff, height: previewU16LE(b, 28) & 0x3fff }
+    }
+  }
+  return null
+}
+
+function previewDimensionsOk(prefix) {
+  const size = previewDimensionsOf(prefix)
+  if (!size) return { ok: true, unknown: true }
+  if (!Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) {
+    return { ok: true, unknown: true }
+  }
+  if (size.width > PREVIEW_MAX_DIMENSION || size.height > PREVIEW_MAX_DIMENSION ||
+      size.width * size.height > PREVIEW_MAX_PIXELS) {
+    return { ok: false, reason: 'too_large', width: size.width, height: size.height }
+  }
+  return { ok: true, width: size.width, height: size.height }
 }
 
 async function ossPresignPut(env, key, contentType, expiresIn) {
@@ -4666,16 +4748,16 @@ function closePreviewRelay(relay) {
   try { relay.socket.close() } catch {}
 }
 
-async function readPreviewPrefix(relay) {
+async function readPreviewPrefix(relay, size = 12) {
   const reader = relay.body ? relay.body.getReader() : relay.reader
   if (!reader) return null
   relay.previewReader = reader
-  const prefix = new Uint8Array(12)
+  const prefix = new Uint8Array(Math.max(12, size))
   let offset = 0
   let rest = new Uint8Array(0)
   while (offset < prefix.length) {
     const { value, done } = await reader.read()
-    if (done) return null
+    if (done) return offset > 0 ? { reader, prefix: prefix.slice(0, offset), rest, emitPrefix: true } : null
     if (!value) continue
     const bytes = value instanceof Uint8Array ? value : new Uint8Array(value.buffer || value)
     const needed = prefix.length - offset
@@ -4695,6 +4777,11 @@ function cappedPreviewStream(relay, initial) {
   let total = emitPrefix ? initial.prefix.length + initial.rest.length : 0
   return new ReadableStream({
     start(controller) {
+      if (total + (emitPrefix ? initial.prefix.length : 0) + initial.rest.length > PREVIEW_MAX_BYTES) {
+        controller.error(new Error('preview size limit exceeded'))
+        closePreviewRelay(relay)
+        return
+      }
       if (emitPrefix && initial.prefix.length) controller.enqueue(initial.prefix)
       if (initial.rest.length) controller.enqueue(initial.rest)
     },
@@ -4785,13 +4872,13 @@ async function handlePreview(request, env) {
   try {
     if (method === 'GET' && relay.status === 200) {
       // 完整响应直接检查原流前 12 字节，再把前缀与剩余流交给限量流。
-      initial = await readPreviewPrefix(relay)
+      initial = await readPreviewPrefix(relay, PREVIEW_HEADER_BYTES)
     } else {
       // HEAD 和 Range 的正文不从对象第 0 字节开始，必须另取前缀做魔数校验。
-      const prefixRelay = await relayOpen(env, key, 'GET', 'bytes=0-11')
+      const prefixRelay = await relayOpen(env, key, 'GET', `bytes=0-${PREVIEW_HEADER_BYTES - 1}`)
       if (prefixRelay.reader || prefixRelay.body) {
         if ([200, 206].includes(prefixRelay.status)) {
-          const probed = await readPreviewPrefix(prefixRelay)
+          const probed = await readPreviewPrefix(prefixRelay, PREVIEW_HEADER_BYTES)
           if (probed && PREVIEW_READ_TYPES.has(sniffImage(probed.prefix))) {
             const reader = relay.body ? relay.body.getReader() : relay.reader
             relay.previewReader = reader
@@ -4810,6 +4897,11 @@ async function handlePreview(request, env) {
   if (!initial || !PREVIEW_READ_TYPES.has(type)) {
     closePreviewRelay(relay)
     return json({ error: '不是受支持的预览图格式（只收 PNG / JPEG / WebP / GIF / BMP）' }, 415, request, env)
+  }
+  const dims = previewDimensionsOk(initial.prefix)
+  if (!dims.ok) {
+    closePreviewRelay(relay)
+    return json({ error: '预览图尺寸过大（最长边 8192px、总像素不超过 4000 万）' }, 413, request, env)
   }
   if (initial.prefix.length + initial.rest.length > PREVIEW_MAX_BYTES) {
     closePreviewRelay(relay)
@@ -11858,4 +11950,4 @@ export async function onRequest(context) {
 }
 
 // 纯函数供独立 Node 回归测试使用，不改变线上仅 onRequest 的调用方式。
-export { collectOssKeys, gcMinutesForKey, normalizePreviewUrl, normalizePreviews, ossKeyOfUrl, previewHeadCheck, previewKeyOk }
+export { collectOssKeys, gcMinutesForKey, normalizePreviewUrl, normalizePreviews, ossKeyOfUrl, previewHeadCheck, previewKeyOk, previewDimensionsOf, previewDimensionsOk }

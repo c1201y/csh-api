@@ -8,6 +8,8 @@ import {
   ossKeyOfUrl,
   previewHeadCheck,
   previewKeyOk,
+  previewDimensionsOf,
+  previewDimensionsOk,
 } from '../functions/api/%5B%5Bdefault%5D%5D.js'
 
 const MAX = 5 * 1024 * 1024
@@ -115,6 +117,17 @@ log('托管引用收集包含预览图且保留图标/下载项',
 const badKeys = ['', 'icon/test/a.png', 'upload/test/a.zip', 'preview/', 'preview/../a.png',
   'preview//a.png', 'preview/test/a%2epng', 'preview/test/a\\b.png', 'preview/test/a?b.png', 'preview/test/a\u0000.png']
 log('预览对象键严格限制', badKeys.every((key) => !previewKeyOk(key)) && previewKeyOk('preview/test/a.png'))
+
+const pngHeader = (w, h) => new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0, 0, 0, 1,
+  (w >>> 24) & 255, (w >>> 16) & 255, (w >>> 8) & 255, w & 255,
+  (h >>> 24) & 255, (h >>> 16) & 255, (h >>> 8) & 255, h & 255,
+])
+log('预览尺寸解析正确', previewDimensionsOf(pngHeader(1920, 1080)).width === 1920 &&
+  previewDimensionsOf(pngHeader(1920, 1080)).height === 1080)
+log('预览尺寸超限被拒绝', previewDimensionsOf(pngHeader(9000, 100)).width === 9000 &&
+  previewDimensionsOk(pngHeader(9000, 100)).ok === false)
+log('预览总像素超限被拒绝', previewDimensionsOk(pngHeader(8000, 6000)).ok === false)
 log('HEAD 实际/登记大小恰好 5 MiB 被接受',
   previewHeadCheck({ 'content-length': String(MAX) }, { size: MAX }).ok)
 log('HEAD 实际大小超 5 MiB 被拒绝且可清理',
@@ -191,7 +204,7 @@ const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1
 const objects = new Map([
   ['preview/test/valid.png', png],
   ['preview/test/photo.jpg', new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8])],
-  ['preview/test/anim.gif', new TextEncoder().encode('GIF89a-test-data')],
+  ['preview/test/anim.gif', new Uint8Array([0x47,0x49,0x46,0x38,0x39,0x61,1,0,1,0,0,0,0])],
   ['preview/test/image.webp', new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x45, 0x42, 0x50])],
   ['preview/test/image.bmp', new TextEncoder().encode('BM-test-data')],
   ['preview/test/icon.ico', new Uint8Array([0, 0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8])],
@@ -276,7 +289,7 @@ log('公开读取拒绝超 5 MiB 对象', large.status === 413)
 const chunked = await call(`/api/preview?k=${encodeURIComponent('preview/test/chunked.png')}`)
 let streamCapped = false
 try { await chunked.arrayBuffer() } catch { streamCapped = true }
-log('无 Content-Length 的流式读取也被 5 MiB 上限截断', chunked.status === 200 && streamCapped)
+log('无 Content-Length 的流式读取也被 5 MiB 上限截断', chunked.status === 413 || (chunked.status === 200 && streamCapped))
 
 // ── submission persistence and backward compatibility ────────────────
 const submitKey = 'preview/test/submit.png'
