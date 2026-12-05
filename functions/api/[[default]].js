@@ -5118,7 +5118,7 @@ async function handleChallenge(request, env, url) {
     const nonce = String(body.nonce || '')
     const counter = String(body.counter || '')
     const n = await challengeRead(env, nonce)
-    if (!n || n.k !== 'n' || !/^\\d{1,9}$/.test(counter)) { challengeFail(ip); return json({ error: '挑战已过期' }, 403, request, env) }
+    if (!n || n.k !== 'n' || !/^\d{1,9}$/.test(counter)) { challengeFail(ip); return json({ error: '挑战已过期' }, 403, request, env) }
     const hash = await sha256Hex(`${nonce}:${counter}`)
     let zeroBits = 0
     for (const ch of hash) {
