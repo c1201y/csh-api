@@ -7141,8 +7141,8 @@ function riskMlNote(ip, path, now) {
 // ── 行为纹理签名：同一自动化脚本即使换 IP/设备，请求头形状和路径类通常不变 ──
 const RISK_TEXTURE_WINDOW_MS = 5 * 60 * 1000
 const RISK_TEXTURE_BLOCK_MS = 5 * 60 * 1000
-const RISK_TEXTURE_MIN_IPS = 30
-const RISK_TEXTURE_MIN_NETS = 10
+const RISK_TEXTURE_MIN_IPS = 60
+const RISK_TEXTURE_MIN_NETS = 24
 const RISK_TEXTURE_MIN_PATHS = 6
 const RISK_TEXTURE_MAX = 5000
 const RISK_TEXTURE_IGNORED_HEADERS = new Set([
