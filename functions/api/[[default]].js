@@ -5071,6 +5071,12 @@ function challengeFail(ip, now = Date.now()) {
   rec.at = now
   if (rec.n >= 3) rec.until = now + 5 * 60 * 1000
   challengeFails.set(key, rec)
+  if (challengeFails.size > 5000) {
+    for (const [k, v] of challengeFails) {
+      if (now - v.at > CHALLENGE_MARK_MS) challengeFails.delete(k)
+      if (challengeFails.size <= 4000) break
+    }
+  }
   return rec.until
 }
 
