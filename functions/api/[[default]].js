@@ -1594,6 +1594,17 @@ const SETTING_FIELDS = [
     def: (env) => riskEnvNum(env, 'CSH_RISK_LEARN_MIN', 20, 5, 500),
     hint: '新增标注达到该数量后，下次巡检触发一次自动学习；手动学习不受限制。',
   },
+  {
+    key: 'riskLearnIntervalMin',
+    group: 'risk',
+    label: '自动学习检查周期',
+    type: 'num',
+    min: 1,
+    max: 1440,
+    unit: '分钟',
+    def: (env) => riskEnvNum(env, 'CSH_RISK_LEARN_INTERVAL_MIN', 5, 1, 1440),
+    hint: '每隔 N 分钟检查一次待学习样本；达到样本阈值且距离上次训练超过最小间隔时才训练。',
+  },
 ]
 
 /**
