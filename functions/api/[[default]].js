@@ -1335,6 +1335,24 @@ const SETTING_FIELDS = [
     hint: '还需叠加至少一条强规则信号；调低会增加误封。',
   },
   {
+    key: 'riskChallengeOn',
+    group: 'risk',
+    label: '模型分自动触发 JS 挑战',
+    type: 'bool',
+    def: (env) => riskEnvFlag(env, 'CSH_RISK_CHALLENGE', true),
+    hint: '疑似自动化流量达到触发分时，要求浏览器先完成一次短时 JS 挑战；关闭后只记录不挑战。',
+  },
+  {
+    key: 'riskChallengeScore',
+    group: 'risk',
+    label: 'JS 挑战触发模型分',
+    type: 'num',
+    min: 0.5,
+    max: 0.999,
+    def: (env) => riskEnvNum(env, 'CSH_RISK_CHALLENGE_SCORE', 0.72, 0.5, 0.999),
+    hint: '命中自动化纹理且模型分达到该值、但低于自动封禁线时触发；调低会更容易出现挑战。',
+  },
+  {
     key: 'riskBanBaseMin',
     group: 'risk',
     label: '首次封禁时长',
@@ -5878,6 +5896,8 @@ function riskAutoBanCfg(env, S) {
     on: pick('riskAutoBan', riskEnvFlag(env, 'CSH_RISK_AUTOBAN', true)),
     mlOn: pick('riskMlOn', riskEnvFlag(env, 'CSH_RISK_ML', true)),
     mlAct: pick('riskMlAct', riskEnvNum(env, 'CSH_RISK_ML_ACT', 0.9, 0.5, 0.999)),
+    challengeOn: pick('riskChallengeOn', riskEnvFlag(env, 'CSH_RISK_CHALLENGE', true)) !== false,
+    challengeScore: clamp(pick('riskChallengeScore', riskEnvNum(env, 'CSH_RISK_CHALLENGE_SCORE', 0.72, 0.5, 0.999)), 0.5, 0.999, 0.72),
     baseMin: pick('riskBanBaseMin', riskEnvNum(env, 'CSH_RISK_AUTOBAN_MIN', 10, 1, 1440)),
     maxMin: pick('riskBanMaxMin', riskEnvNum(env, 'CSH_RISK_AUTOBAN_MAX_MIN', 60, 1, 1440)),
     sshOn: pick('riskSshBan', riskEnvFlag(env, 'CSH_RISK_SSH_BAN', true)),
@@ -11439,7 +11459,7 @@ async function workerFetch(request, env, ctx) {
           mlScore = assessed.p
           mlSignals = assessed.signals
           mlTokens = assessed.tokens || []
-          if (texture && mlScore >= 0.72 && mlScore < (Number(mlModel.high) || 0.9)) {
+          if (riskCfg.challengeOn && texture && mlScore >= riskCfg.challengeScore && mlScore < (Number(mlModel.high) || 0.9)) {
             challengeMark(reqIp(request), mlScore)
           }
           if (mlScore >= mlModel.high) {
