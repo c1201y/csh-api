@@ -5896,8 +5896,6 @@ function riskAutoBanCfg(env, S) {
     on: pick('riskAutoBan', riskEnvFlag(env, 'CSH_RISK_AUTOBAN', true)),
     mlOn: pick('riskMlOn', riskEnvFlag(env, 'CSH_RISK_ML', true)),
     mlAct: pick('riskMlAct', riskEnvNum(env, 'CSH_RISK_ML_ACT', 0.9, 0.5, 0.999)),
-    challengeOn: pick('riskChallengeOn', riskEnvFlag(env, 'CSH_RISK_CHALLENGE', true)) !== false,
-    challengeScore: clamp(pick('riskChallengeScore', riskEnvNum(env, 'CSH_RISK_CHALLENGE_SCORE', 0.72, 0.5, 0.999)), 0.5, 0.999, 0.72),
     baseMin: pick('riskBanBaseMin', riskEnvNum(env, 'CSH_RISK_AUTOBAN_MIN', 10, 1, 1440)),
     maxMin: pick('riskBanMaxMin', riskEnvNum(env, 'CSH_RISK_AUTOBAN_MAX_MIN', 60, 1, 1440)),
     sshOn: pick('riskSshBan', riskEnvFlag(env, 'CSH_RISK_SSH_BAN', true)),
@@ -5918,6 +5916,8 @@ function riskAutoBanCfg(env, S) {
     return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb
   }
   cfg.minHits = clamp(pick('riskBanMinHits', riskEnvNum(env, 'CSH_RISK_BAN_HITS', 3, 1, 20)), 1, 20, 3)
+  cfg.challengeOn = pick('riskChallengeOn', riskEnvFlag(env, 'CSH_RISK_CHALLENGE', true)) !== false
+  cfg.challengeScore = clamp(pick('riskChallengeScore', riskEnvNum(env, 'CSH_RISK_CHALLENGE_SCORE', 0.72, 0.5, 0.999)), 0.5, 0.999, 0.72)
   cfg.minPaths = clamp(pick('riskBanMinPaths', riskEnvNum(env, 'CSH_RISK_BAN_PATHS', 2, 2, 10)), 2, 10, 2)
   cfg.trustHours = clamp(pick('riskTrustHours', riskEnvNum(env, 'CSH_RISK_TRUST_HOURS', 24, 0, 168)), 0, 168, 24)
   // 处置分级：mark 只记录、throttle 标记建议限流、ban 才真正动作。
