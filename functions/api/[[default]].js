@@ -5865,7 +5865,6 @@ function riskAutoBanCfg(env, S) {
   }
   if (cfg.surfaceModes.ssh === 'high') {
     cfg.sshInvalidHits = Math.max(1, Math.round(Number(cfg.sshInvalidHits) * 0.6))
-    cfg.sshMin = Math.min(1440, Math.round(Number(cfg.sshMin) * 1.5))
   }
   if (['site', 'web', 'www'].some((k) => cfg.surfaceModes[k] === 'high')) cfg.siteCriticalHits = 1
   riskMlRuntimeOn = !!cfg.mlOn
