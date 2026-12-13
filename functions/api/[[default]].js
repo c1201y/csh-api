@@ -1552,6 +1552,44 @@ const SETTING_FIELDS = [
     hint: '同一 IP 请求不同凭据/密钥文件（.aws、.git、.env、.npmrc 等）达到该数量即快速封禁。',
   },
   {
+    key: 'riskWebBan',
+    group: 'risk',
+    label: '主站 web 联动封禁',
+    type: 'bool',
+    def: (env) => riskEnvFlag(env, 'CSH_RISK_WEB_BAN', true),
+    hint: '主站扫描器探测、敏感路径与 444 断连达到阈值时封禁。',
+  },
+  {
+    key: 'riskWebHits',
+    group: 'risk',
+    label: '主站失败次数阈值',
+    type: 'num',
+    min: 2,
+    max: 500,
+    unit: '次',
+    def: (env) => riskEnvNum(env, 'CSH_RISK_WEB_HITS', 6, 2, 500),
+    hint: '主站扫描/探测在统计窗口内达到该次数即封禁。',
+  },
+  {
+    key: 'riskWwwBan',
+    group: 'risk',
+    label: '官网 www 联动封禁',
+    type: 'bool',
+    def: (env) => riskEnvFlag(env, 'CSH_RISK_WWW_BAN', true),
+    hint: '官网扫描器探测与敏感路径达到阈值时封禁。',
+  },
+  {
+    key: 'riskWwwHits',
+    group: 'risk',
+    label: '官网失败次数阈值',
+    type: 'num',
+    min: 2,
+    max: 500,
+    unit: '次',
+    def: (env) => riskEnvNum(env, 'CSH_RISK_WWW_HITS', 6, 2, 500),
+    hint: '官网扫描/探测在统计窗口内达到该次数即封禁。',
+  },
+  {
     key: 'riskDeviceLink',
     group: 'risk',
     label: '封禁联动设备码',
@@ -5151,7 +5189,7 @@ async function handleChallenge(request, env, url) {
 }
 
 
-const LIC_GATED_PREFIXES = ['/api/submit', '/api/echocave', '/api/feedback', '/api/oss-sign', '/api/announce/']
+const LIC_GATED_PREFIXES = ['/api/submit', '/api/echocave', '/api/feedback', '/api/oss-sign']
 
 const LIC_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 
@@ -5743,6 +5781,12 @@ function riskAutoBanCfg(env, S) {
   cfg.mirrorHits = clamp(pick('riskMirrorHits', riskEnvNum(env, 'CSH_RISK_MIRROR_HITS', 6, 2, 500)), 2, 500, 6)
   cfg.siteHits = clamp(pick('riskSiteHits', riskEnvNum(env, 'CSH_RISK_SITE_HITS', 6, 2, 500)), 2, 500, 6)
   cfg.siteCriticalHits = clamp(pick('riskSiteCriticalHits', riskEnvNum(env, 'CSH_RISK_SITE_CRITICAL_HITS', 2, 1, 20)), 1, 20, 2)
+  cfg.webOn = pick('riskWebBan', riskEnvFlag(env, 'CSH_RISK_WEB_BAN', true)) !== false
+  cfg.wwwOn = pick('riskWwwBan', riskEnvFlag(env, 'CSH_RISK_WWW_BAN', true)) !== false
+  cfg.webHits = clamp(pick('riskWebHits', riskEnvNum(env, 'CSH_RISK_WEB_HITS', 6, 2, 500)), 2, 500, 6)
+  cfg.wwwHits = clamp(pick('riskWwwHits', riskEnvNum(env, 'CSH_RISK_WWW_HITS', 6, 2, 500)), 2, 500, 6)
+  cfg.webBanMin = clamp(pick('riskWebBanMin', riskEnvNum(env, 'CSH_RISK_WEB_BAN_MIN', 30, 1, 1440)), 1, 1440, 30)
+  cfg.wwwBanMin = clamp(pick('riskWwwBanMin', riskEnvNum(env, 'CSH_RISK_WWW_BAN_MIN', 30, 1, 1440)), 1, 1440, 30)
   cfg.ossBanMin = clamp(pick('riskOssBanMin', riskEnvNum(env, 'CSH_RISK_OSS_BAN_MIN', 60, 1, 1440)), 1, 1440, 60)
   cfg.dlBanMin = clamp(pick('riskDlBanMin', riskEnvNum(env, 'CSH_RISK_DL_BAN_MIN', 30, 1, 1440)), 1, 1440, 30)
   cfg.mirrorBanMin = clamp(pick('riskMirrorBanMin', riskEnvNum(env, 'CSH_RISK_MIRROR_BAN_MIN', 30, 1, 1440)), 1, 1440, 30)
@@ -8477,6 +8521,19 @@ async function licenseGuard(request, env) {
     return null
   }
 
+  if (admServiceOk(request, env)) return null
+
+  {
+    const uaB = String(request.headers.get('user-agent') || '')
+    const rawB = request.headers.get('origin') || request.headers.get('referer') || ''
+    let hostB = ''
+    if (rawB && rawB !== 'null') { try { hostB = new URL(rawB).hostname.toLowerCase() } catch {} }
+    const allowB = String(env.CSH_LIC_BROWSER_ORIGINS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)
+    const originOkB = !!hostB && allowB.some((a) => hostB === a || hostB.endsWith('.' + a))
+    const browserB = uaB.length >= 12 && !SCRIPT_UA_RE.test(uaB)
+    if (browserB && (originOkB || rawB === '' || rawB === 'null')) return null
+  }
+
   const device = String(
     request.headers.get('x-csh-device') || request.headers.get('x-csh-did') || ''
   ).slice(0, 64)
@@ -9737,7 +9794,7 @@ function riskHistEventOfDeviceEvent(device, e) {
   return null
 }
 
-const RISK_SERVER_SRC = new Set(['ssh', 'oss', 'download', 'mirror', 'site'])
+const RISK_SERVER_SRC = new Set(['ssh', 'oss', 'download', 'mirror', 'site', 'web', 'www'])
 
 function riskServerEvent(raw, hint) {
   if (!raw || typeof raw !== 'object') return null
@@ -9844,6 +9901,7 @@ async function riskBackfillServerEvents(kv, body, dryRun, src) {
   const list = Array.isArray(body.events) ? body.events.slice(0, 3000) : []
   if (!list.length) return { status: 400, data: { error: '缺少 events' } }
   const now = Date.now()
+  const siteLike = source === 'site' || source === 'web' || source === 'www'
   const byIp = new Map()
   let ignored = 0
   for (const raw of list) {
@@ -10308,6 +10366,8 @@ async function handleAdminIpBans(request, env) {
           download: { on: c.dlOn, hits: c.dlHits, min: c.dlBanMin },
           mirror: { on: c.mirrorOn, hits: c.mirrorHits, min: c.mirrorBanMin },
           site: { on: c.siteOn, hits: c.siteHits, min: c.siteBanMin },
+          web: { on: c.webOn, hits: c.webHits, min: c.webBanMin },
+          www: { on: c.wwwOn, hits: c.wwwHits, min: c.wwwBanMin },
         },
       }
     })(),
@@ -10369,6 +10429,8 @@ function riskServerPolicy(src, cfg) {
   if (src === 'download') return { on: cfg.dlOn, hits: cfg.dlHits, min: cfg.dlBanMin }
   if (src === 'mirror') return { on: cfg.mirrorOn, hits: cfg.mirrorHits, min: cfg.mirrorBanMin }
   if (src === 'site') return { on: cfg.siteOn, hits: cfg.siteHits, min: cfg.siteBanMin }
+  if (src === 'web') return { on: cfg.webOn, hits: cfg.webHits, min: cfg.webBanMin }
+  if (src === 'www') return { on: cfg.wwwOn, hits: cfg.wwwHits, min: cfg.wwwBanMin }
   return { on: false, hits: Infinity, min: 0 }
 }
 
@@ -10380,7 +10442,7 @@ function riskServerHitCount(src, sig, n) {
   if (src === 'download') return has('dl_sign_fail', 'dl_probe', 'dl_hotlink', 'scanner_ua', 'headless_ua') ? n : 0
   if (src === 'mirror') return has('mirror_path', 'mirror_repo_probe', 'scanner_ua', 'headless_ua') ? n : 0
   // 401/403 在授权过期、站点维护时也会成批出现，不能单独触发封禁；只保留明确攻击特征。
-  if (src === 'site') return has('site_drop', 'probe_path', 'sensitive_query', 'scanner_ua', 'site_critical') ? n : 0
+  if (src === 'site' || src === 'web' || src === 'www') return has('site_drop', 'probe_path', 'sensitive_query', 'scanner_ua', 'site_critical') ? n : 0
   return 0
 }
 
@@ -10509,7 +10571,7 @@ async function handleAdminRiskReport(request, env) {
   try { body = await request.json() } catch { return admJson({ error: '请求格式错误' }, 400) }
   const source = String((body && body.source) || '')
   if (!RISK_SERVER_SRC.has(source)) {
-    return admJson({ error: '仅支持 source=ssh|oss|download|mirror|site' }, 400)
+    return admJson({ error: '仅支持 source=ssh|oss|download|mirror|site|web|www' }, 400)
   }
   const list = Array.isArray(body.events) ? body.events.slice(0, 2000) : []
   if (!list.length) return admJson({ error: '缺少 events' }, 400)
@@ -10567,7 +10629,7 @@ async function handleAdminRiskReport(request, env) {
           if (ev.device) devices.add(ev.device)
           if (ev.ts < now - windowMs) continue
           const sig = ev._signals || {}
-          if (source === 'site' && sig.site_critical) criticalPaths.add(String(ev.path || ''))
+          if (siteLike && sig.site_critical) criticalPaths.add(String(ev.path || ''))
           if (source === 'download' && (ev.status === 206 || ev.status === 304)) {
             newest = Math.max(newest, ev.ts)
             continue
@@ -10601,11 +10663,11 @@ async function handleAdminRiskReport(request, env) {
         const decision = riskDecisionOf(conf, strong.size, paths.size, cfg)
         const invalidHit = source === 'ssh' && invalidHits >= cfg.sshInvalidHits
         let criticalCount = criticalPaths.size
-        if (source === 'site' && criticalPaths.size) {
+        if (siteLike && criticalPaths.size) {
           const merged = await riskCriticalPathsMerge(kv, key, criticalPaths, now)
           criticalCount = Object.keys(merged).length
         }
-        const criticalHit = source === 'site' && criticalCount >= cfg.siteCriticalHits
+        const criticalHit = siteLike && criticalCount >= cfg.siteCriticalHits
         const hardHit = hits >= policy.hits || invalidHit || criticalHit || (source === 'ssh' && accepted && hits >= 2)
         const tier = hardHit ? 'ban' : decision.tier
         if (tier !== 'none') {
