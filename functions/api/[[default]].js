@@ -1599,6 +1599,14 @@ const SETTING_FIELDS = [
     def: () => 1,
     hint: '0 = 仅记录（只打分不自动封禁）；1 = 正常接管；2 = 高敏（阈值收紧，仍保留白名单与爬虫放行）。',
   },
+
+  { key: 'riskSshMode', group: 'risk', label: 'SSH 面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
+  { key: 'riskOssMode', group: 'risk', label: 'OSS 面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
+  { key: 'riskDlMode', group: 'risk', label: '下载面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
+  { key: 'riskMirrorMode', group: 'risk', label: '镜像面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
+  { key: 'riskSiteMode', group: 'risk', label: '全站面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
+  { key: 'riskWebMode', group: 'risk', label: '主站面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
+  { key: 'riskWwwMode', group: 'risk', label: '官网面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
   {
     key: 'riskDeviceLink',
     group: 'risk',
@@ -5819,6 +5827,36 @@ function riskAutoBanCfg(env, S) {
   cfg.netMinHits = clamp(pick('riskNetMinHits', riskEnvNum(env, 'CSH_RISK_NET_MIN_HITS', 12, 3, 200)), 3, 200, 12)
   cfg.netWindowMin = clamp(pick('riskNetWindowMin', riskEnvNum(env, 'CSH_RISK_NET_WINDOW_MIN', 10, 1, 60)), 1, 60, 10)
   cfg.netBanMin = clamp(pick('riskNetBanMin', riskEnvNum(env, 'CSH_RISK_NET_BAN_MIN', 360, 30, 1440)), 30, 1440, 360)
+  const modeOf = (k) => {
+    const n = Number(pick(k, 1))
+    return n === 0 ? 'record' : n === 2 ? 'high' : 'normal'
+  }
+  cfg.surfaceModes = {
+    ssh: modeOf('riskSshMode'),
+    oss: modeOf('riskOssMode'),
+    download: modeOf('riskDlMode'),
+    mirror: modeOf('riskMirrorMode'),
+    site: modeOf('riskSiteMode'),
+    web: modeOf('riskWebMode'),
+    www: modeOf('riskWwwMode'),
+  }
+  const surfaceKeys = {
+    ssh: ['sshOn', 'sshHits'],
+    oss: ['ossOn', 'ossHits'],
+    download: ['dlOn', 'dlHits'],
+    mirror: ['mirrorOn', 'mirrorHits'],
+    site: ['siteOn', 'siteHits'],
+    web: ['webOn', 'webHits'],
+    www: ['wwwOn', 'wwwHits'],
+  }
+  for (const [src, [onKey, hitsKey]] of Object.entries(surfaceKeys)) {
+    const m = cfg.surfaceModes[src]
+    if (m === 'record') cfg[onKey] = false
+    else {
+      cfg[onKey] = true
+      if (m === 'high') cfg[hitsKey] = Math.max(2, Math.round(Number(cfg[hitsKey]) * 0.7))
+    }
+  }
   riskMlRuntimeOn = !!cfg.mlOn
   return cfg
 }
@@ -10382,13 +10420,13 @@ async function handleAdminIpBans(request, env) {
         markLine: c.markLine, throttleLine: c.throttleLine, actionLine: c.actionLine,
         minEvidence: c.minEvidence, deviceLink: c.deviceLink, mode: c.mode,
         surfaces: {
-          ssh: { on: c.sshOn, hits: c.sshHits, min: c.sshMin },
-          oss: { on: c.ossOn, hits: c.ossHits, min: c.ossBanMin },
-          download: { on: c.dlOn, hits: c.dlHits, min: c.dlBanMin },
-          mirror: { on: c.mirrorOn, hits: c.mirrorHits, min: c.mirrorBanMin },
-          site: { on: c.siteOn, hits: c.siteHits, min: c.siteBanMin },
-          web: { on: c.webOn, hits: c.webHits, min: c.webBanMin },
-          www: { on: c.wwwOn, hits: c.wwwHits, min: c.wwwBanMin },
+          ssh: { on: c.sshOn, hits: c.sshHits, min: c.sshMin , mode: c.surfaceModes.ssh },
+          oss: { on: c.ossOn, hits: c.ossHits, min: c.ossBanMin , mode: c.surfaceModes.oss },
+          download: { on: c.dlOn, hits: c.dlHits, min: c.dlBanMin , mode: c.surfaceModes.download },
+          mirror: { on: c.mirrorOn, hits: c.mirrorHits, min: c.mirrorBanMin , mode: c.surfaceModes.mirror },
+          site: { on: c.siteOn, hits: c.siteHits, min: c.siteBanMin , mode: c.surfaceModes.site },
+          web: { on: c.webOn, hits: c.webHits, min: c.webBanMin , mode: c.surfaceModes.web },
+          www: { on: c.wwwOn, hits: c.wwwHits, min: c.wwwBanMin , mode: c.surfaceModes.www },
         },
       }
     })(),
