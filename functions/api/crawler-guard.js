@@ -1,11 +1,8 @@
-// 搜索引擎蜘蛛识别：UA 只用来判断“声称是谁”，IP 段/DNS 才决定“是否真的是它”。
-// 数据由 tools/fetch-crawler-ranges.mjs 从 Google/Bing/Apple 官方源生成。
 import { CRAWLER_RANGES, CRAWLER_UA_PATTERNS, CRAWLER_DNS_SUFFIXES } from './crawler-ranges.js'
 
 const UA_RULES = CRAWLER_UA_PATTERNS.map((x) => ({ engine: x.engine, re: new RegExp(x.pattern, 'i') }))
 export const CRAWLER_ENGINE_NAMES = UA_RULES.map((x) => x.engine)
 
-// 官方 IP 段会变，但没有必要时时刻刻改代码重发布：运行时可从 KV 覆盖，
 // 内置 crawler-ranges.js 只作兜底。覆盖值只在引擎名已存在时生效，避免被写入任意键。
 let LIVE_RANGES = CRAWLER_RANGES
 const CIDR_RE = /^[0-9a-fA-F:.]{2,64}\/\d{1,3}$/
@@ -47,7 +44,6 @@ export function crawlerSanitizeRanges(input) {
 export function crawlerApplyRanges(doc) {
   const ranges = sanitizeRanges(doc && doc.ranges)
   if (!ranges) return false
-  // 按引擎合并：某个官方源拉取失败时继续沿用上一版，不会把该引擎整个丢掉。
   LIVE_RANGES = { ...LIVE_RANGES, ...ranges }
   return true
 }

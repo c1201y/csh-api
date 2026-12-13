@@ -1,14 +1,9 @@
 
-// 搜索引擎蜘蛛识别：UA 只说明“声称是谁”，静态官方段或 DNS 验证结果才决定放行。
 import {
   crawlerEngineOfUa, crawlerStaticEngine, CRAWLER_ENGINE_NAMES,
   crawlerSanitizeRanges, crawlerApplyRanges, crawlerRangesDoc,
 } from './crawler-guard.js'
 
-// ── 结构化日志（csh.log.v1）────────────────────────────────────────────
-// EdgeOne 没有本地磁盘，日志进平台日志服务；统一输出单行 JSON，
-// 由 scripts/log-export.mjs 归一后可直接用于风险模型训练。
-// 不记录 Cookie / Authorization / 查询串，/dl/<ticket> 只保留前缀。
 const LOG_SVC = 'csh-api'
 
 function logPath(p) {
@@ -39,9 +34,6 @@ const CATEGORIES = ['classroom', 'office', 'system', 'media', 'network', 'utilit
 // 不在白名单内的值不入库，详情页会按链接自动推断
 const DOWNLOAD_KINDS = ['file', 'store', 'netdisk', 'page']
 
-// 投稿「系统」多选：platforms 是平台 key 数组（与站点 软件数据/platforms.json 对齐），
-// 首页「系统」筛选直接用；_系统版本 是审核用元数据（平台 key → 版本 key 数组），
-// 审核合并进站点数据时会被 review-submission.yml 剥掉，不会污染软件数据
 const PLATFORM_KEY_RE = /^[a-z0-9][a-z0-9.-]{0,30}$/
 const MAX_PLATFORMS_PER_APP = 16
 const MAX_VERSIONS_PER_PLATFORM = 32
@@ -50,7 +42,6 @@ const PLATFORMS_JSON_PATH = '软件数据/platforms.json'
 const ECHO_MAX_LEN = 200
 const ECHO_MARKER = '回声洞'
 
-// 回声洞 / 反馈的每来源每日上限：两者都会在 GitHub 仓库落提交，不设限会被刷成垃圾
 const ECHO_MAX_PER_DAY = 10
 const FEEDBACK_MAX_PER_DAY = 10
 
@@ -91,10 +82,6 @@ async function dlDailyLimit(env, S) {
   return Number(values.dlDailyLimit) >= 0 ? Number(values.dlDailyLimit) : DL_DAILY_LIMIT
 }
 
-/**
- * 每来源 IP 的下载兜底额度。显式配置优先；没配就按「每设备额度 ×8」推算，
- * 既能让共用出口 IP 的教室照常下载，又能把「轮换设备码刷额度」限制在可接受范围。
- */
 function ipDailyCapOf(S, dayLimit) {
   const explicit = Number(S && S.dlIpDailyCap)
   if (Number.isFinite(explicit) && explicit > 0) return explicit
@@ -151,7 +138,6 @@ const ICON_SIGN_MAX_BYTES = 1024 * 1024
 
 const ICON_EDGE_TTL = 604800
 
-// 应用预览图是独立的公开托管用途：不走 icon 的语义，也不进入私有软件包下载链路。
 const PREVIEW_PREFIX = 'preview'
 const PREVIEW_ORPHAN_MINUTES = 15
 const PREVIEW_MAX_BYTES = 5 * 1024 * 1024
@@ -215,10 +201,8 @@ const ANN_DURATION_MIN = 10
 const ANN_DURATION_MAX = 120
 const ANN_DURATION_DEFAULT = 30
 
-// 单个配对码下最多登记的在线设备数（机房一班 60 台够用），防随机设备码撑大注册表
 const ANN_PAIR_DEVICE_MAX = 128
 
-// 每来源每天最多新建多少个配对码注册表：pairCode 只有 6 位，不设限可被刷出百万个 KV 键
 const ANN_NEW_PAIR_PER_IP_DAY = 100
 
 const UNSAFE_NAME_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\\:*?"<>|%#]+/g
@@ -492,13 +476,9 @@ async function ossPresignPost(env, key, contentType, maxBytes, expiresIn) {
 }
 
 /**
- * 生成对象的**下载**地址（V4 预签名 GET）。
  *
  * 与上传版的差别有三处：方法换成 GET、CanonicalHeaders 只剩 host（GET 不订 content-type）、
- * 额外把 `response-content-disposition` 一起签进查询串 —— 这是 OSS 支持的子资源，
- * 会让 OSS 自己在响应里带上保存名，等于「直链」也具备下载语义。
  *
- * 这条地址就是**直连通道**：浏览器拿着它直接去 OSS 取，Worker 与 ECS 都不在链路上。
  * 所以有效期必须短（跟票据同寿 15 分钟），否则被转发出去就是一条长期有效的公开直链。
  */
 async function ossPresignGet(env, key, expiresIn, fileName) {
@@ -582,7 +562,6 @@ async function registryGet(env, key) {
 }
 
 /**
- * 批量读登记项。整张表是一个 blob，逐个 key 读等于把同一份数据反复拉取；
  * 返回 null 表示这次读取本身失败（调用方据此决定是否跳过校验，避免 fail-closed 误伤）。
  */
 async function registryGetMany(env, keys) {
@@ -751,11 +730,6 @@ function normalizePlatforms(raw) {
   return out
 }
 
-/**
- * 读取站点 软件数据/platforms.json 拿到已定义的平台 key 集合。
- * 任何失败（网络/文件不存在/JSON 坏）都返回 null，由调用方跳过核对——
- * 形状校验已经过 gate，这里只是防乱填 key 污染首页筛选的兜底。
- */
 async function knownPlatformKeys(env) {
   try {
     const apiBase = `https://api.github.com/repos/${env.GITHUB_OWNER}/${env.GITHUB_REPO}/contents`
@@ -810,19 +784,11 @@ function pickBool(cfgValue, envValue, fallback) {
   return fallback
 }
 
-// ── 可调参数 ───────────────────────────────────────────────────────────
-//
-// 生效值 = 出厂默认（可被同名环境变量覆盖）→ 后台在 `/admin` 里保存的覆盖层。
-// 环境变量仍然是“出厂值”，后台改的是覆盖层，可以逐项或整体还原。
-//
 // 字段结构：{ key, group, label, type, def(env), min, max, unit, options, hint }
-// type: num | bool | text | iso | enum
 
 const SETTINGS_KEY = 'cfg:settings'
 const SETTINGS_CACHE_MS = 15 * 1000
 
-// 生效配置在隔离实例内跨请求复用。原先只在单次请求内 memo，而每个请求都带一个
-// 新的 env 对象，等于每次都打一次存储；闸门、票据、喊话全在这条路径上。
 const SETTINGS_ISOLATE_MS = 10 * 1000
 let settingsIsolateCache = null
 
@@ -1626,9 +1592,7 @@ const SETTING_FIELDS = [
 ]
 
 /**
- * 参数缓存挂在 env 上：一次请求内多处用到（授权闸门、信誉闸门、下载票据…）
  * 只读一次存储，请求结束随 env 一起丢弃。这样后台改完参数，下一个请求就生效，
- * 不需要等缓存过期——同一进程内不同 env 之间也不会串味。
  */
 const SETTINGS_MEMO_KEY = '__settingsMemo'
 
@@ -1706,8 +1670,6 @@ async function settingsBundle(env) {
   if (memo && memo.values && now - memo.at < SETTINGS_CACHE_MS) return memo
 
   const defaults = settingsDefaults(env)
-  // 只缓「存储里的覆盖项」，不缓合并后的生效值：默认值由 env 推导，
-  // 换一套 env（灰度、测试、多环境）算出来就该不同，缓存合并结果会让它们互相污染。
   let stored
   if (settingsIsolateCache && now - settingsIsolateCache.at < SETTINGS_ISOLATE_MS) {
     stored = settingsIsolateCache.stored
@@ -1835,17 +1797,8 @@ async function submitGate(env, data, sid) {
     const hasUpload = collectOssKeys(data).some((k) => /^upload\//.test(k))
     const hasGithub = !!String(data.github || '').trim()
     if (!hasUpload && !hasGithub) {
-      // 2026-11-12 放宽：商业软件（网易云音乐、QQ、WPS 这类）既没有公开仓库，
       // 也没有可上传的安装包，只能给官网下载页 / 应用商店。原先一律拒收，
-      // 用户填完一整张表才被打回（网易云音乐、QQ 都踩过），而「官网/商店」本身
-      // 就是站内接受的分发方式（见 downloadLink.ts 的 page / store）。
-      //
-      // 现在只要满足其一即放行：
       //   ① 填了可辨认的官方来源（官网或 store 字段）；
-      //   ② downloads 里至少有一条「网址形态合法」的外链（http/https）。
-      // 仍然拦的是「什么来源都没交代」的空壳投稿 —— 那种合并进站内没有意义。
-      //
-      // ⚠️ 这里只做「有东西可审」的判断，不判断链接是否真能打开：
       //    可达性由维护者在审核 Issue 时人工确认，服务端探测会拖慢提交且易误判。
       const hasWebsite = !!String(data.website || '').trim()
       const hasStore = !!String(data.store || '').trim()
@@ -1970,7 +1923,6 @@ async function handleOssSign(request, env, ctx) {
 
   const rawType = String(data?.contentType || '').trim().toLowerCase().split(';')[0].trim()
   const contentType = CONTENT_TYPE_RE.test(rawType) ? rawType : DEFAULT_CONTENT_TYPE
-  // 签名阶段先拒绝明确的非栅格格式；真正的文件头由公开读取路由再次嗅探，
   // 防止把 SVG/HTML 伪装成 image/png 上传。
   if (isPreview && !PREVIEW_SIGN_TYPES.has(contentType)) {
     return json({ error: '预览图只支持 PNG / JPEG / WebP / GIF / BMP' }, 415, request, env)
@@ -2140,7 +2092,6 @@ async function handleMirrorSign(request, env) {
 }
 
 
-// ---- 观测台/站点内嵌 GitHub：一次性启动令牌 --------------------------------
 const EMBED_SIGN_HOST = 'gh.classsoftwarehub.cn:8083'
 const EMBED_LAUNCH_TTL_MS = 120000
 const EMBED_GRANT_TTL_MS = 15 * 60 * 1000
@@ -2345,15 +2296,12 @@ function validate(d) {
     })
   }
 
-  // platforms：新版投稿页多选「系统」后提交的平台 key 数组。
-  // 缺省（null/undefined）视为旧版投稿，只有 system 文本，由审核流按文案兜底推导，不报错
   if (d.platforms !== undefined && d.platforms !== null) {
     if (!Array.isArray(d.platforms)) {
       errors.push('platforms 必须是数组')
     } else if (d.platforms.length > MAX_PLATFORMS_PER_APP) {
       errors.push(`platforms 最多 ${MAX_PLATFORMS_PER_APP} 个`)
     } else {
-      // 大小写变体放行（落库前会统一小写），非字符串/空串/含非法字符仍拦下
       for (const key of d.platforms) {
         const k = typeof key === 'string' ? key.trim().toLowerCase() : ''
         if (!PLATFORM_KEY_RE.test(k)) {
@@ -2364,7 +2312,6 @@ function validate(d) {
     }
   }
 
-  // _系统版本：审核用元数据，平台 key → 版本 key 数组；只校验形状，值是否真实由 knownPlatformKeys 兜
   if (d._系统版本 !== undefined && d._系统版本 !== null) {
     if (typeof d._系统版本 !== 'object' || Array.isArray(d._系统版本)) {
       errors.push('_系统版本 格式不正确')
@@ -2399,7 +2346,6 @@ async function handleSubmit(request, env) {
 
 
   // sid 由客户端字段派生，删掉 _设备 就能让限额整体失效。缺失时退回可信 IP 摘要，
-  // 让「6 次/24h」与「待审 3 条」对匿名投稿同样生效。
   const sid =
     (await submitterIdOf(data)) ||
     (await submitterIdOf({ fp: `ip:${reqIp(request)}` }))
@@ -2409,8 +2355,6 @@ async function handleSubmit(request, env) {
 
 
 
-  // 登记表整表存在一个 blob 里，原来每个 key 读一次等于把同一张表反复拉 N 遍。
-  // 一次批量取回，顺带把后面探测要用的 size/origin 也预取好。
   const referenced = [...new Set(collectOssKeys(data).filter((k) => /^(?:upload|preview)\//.test(k)))]
   const previewReferenced = referenced.filter((k) => k.startsWith(PREVIEW_PREFIX + '/'))
   const regMap = await registryGetMany(env, referenced)
@@ -2441,8 +2385,6 @@ async function handleSubmit(request, env) {
   const gone = []
   const oversize = []
   if (referenced.length) {
-    // HEAD 探测互相独立，串行会让投稿延迟随下载项数量线性增长；限 4 个并发，
-    // 既压住对中继的瞬时压力，也把总耗时收敛到常数级。
     const probes = await mapLimit(referenced, 4, async (k) => {
       const isPreview = k.startsWith(PREVIEW_PREFIX + '/')
       try {
@@ -2452,7 +2394,6 @@ async function handleSubmit(request, env) {
         try { probe.socket.close() } catch {}
         if (probe.status === 404) return { key: k, gone: true }
         if (probe.status >= 200 && probe.status < 300) {
-          // PUT 预签名无法在落盘前绑定 Content-Length：提交时用 HEAD 的实际大小
           // 与登记值/上限比对，超限对象立即删除，避免「签 1 字节传 2.5GB」。
           const actual = Number(probe.headers && probe.headers['content-length'])
           const rec = (regMap && regMap[k]) || null
@@ -2528,8 +2469,6 @@ async function handleSubmit(request, env) {
   )
   const idAlreadyExists = appsCheckRes.ok
 
-  // platforms 与站点 platforms.json 核对：形状不合法已在 validate 拦掉，这里防乱填 key
-  // （前端只发已定义的 key，对不上多半是旧缓存页面或手工构造的请求）。读不到清单就跳过
   const platforms = normalizePlatforms(data.platforms)
   if (platforms.length) {
     const known = await knownPlatformKeys(env)
@@ -2622,7 +2561,6 @@ async function handleSubmit(request, env) {
     } else if (typeof value === 'number' || typeof value === 'boolean') {
       submissionContent[key] = value
     } else if (key === '_系统版本') {
-      // 审核 Issue 里展示「每个平台勾了哪些版本」；合并时随 _ 前缀一起被剥掉
       const meta = sanitizePlatformMeta(value, platforms)
       if (meta) submissionContent[key] = meta
     }
@@ -2737,7 +2675,6 @@ async function handleFeedback(request, env) {
     return json({ error: '请求格式错误' }, 400, request, env)
   }
 
-  // 反馈会开 GitHub Issue，同样按来源限量
   const fbKv = await gateKv()
   const fbMax = Number((await settingsOf(env)).feedbackMaxPerDay) || 0
   if (fbMax > 0 && !(await ipDailyAllow(fbKv, 'fb', fbMax, request))) {
@@ -2842,7 +2779,6 @@ function dlFileName(key, override) {
 async function dlTicketSig(env, exp, fpHash, key, mode) {
   const secret = textEncoder.encode(String(env.DL_SIGN_SECRET || ''))
   // mode 进签名：/api/dl 据此跳过不可用的上游。历史票据不带 m（等价 mode 为空），
-  // 负载与旧版一致，仍在 15 分钟有效期内自然放行。
   const payload = mode ? `${exp}|${fpHash}|${key}|${mode}` : `${exp}|${fpHash}|${key}`
   return toHex(await hmacSha256(secret, payload)).slice(0, 32)
 }
@@ -2918,16 +2854,11 @@ async function wrapUpstream(res, method) {
     try { t = await res.text() } catch {}
     return { status: res.status, text: t.slice(0, 200) }
   }
-  // GET 成功：只交原生流，不取 reader（getReader 会锁住流，导致无法透传）。
-  // reader 留给 DELETE 等需要逐段读的调用方；body 缺失时调用方按空响应处理。
   return { status: res.status, headers: hdrs, body: res.body, socket: sock, first: new Uint8Array(0) }
 }
 
 /**
- * 取流入口，承载两条方法：
- *   prefer='relay'（默认）—— 先走 ECS 中继（内网取流，不计 OSS 公网流量）；
  *       中继网络不可达，或给出非确定性回答（5xx / 401 / 404…）时回落 OSS 签名直连；
- *   prefer='oss' —— 只用 OSS 签名直连，即「后端直连 OSS」方法，
  *       供 auto 选路在中继不可用时使用，也用于强制对比测试。
  */
 async function relayOpen(env, key, method, range, prefer) {
@@ -2942,9 +2873,6 @@ async function relayOpen(env, key, method, range, prefer) {
     } catch (err) {
       // 中继网络不可达 → 回落 OSS 签名直连
     }
-    // 2xx 与 416（对象在、只是区间不合法）视为中继的确定性回答，原样采用；
-    // 其余状态（中继故障、令牌被拒、对象视图不一致）一律回落 OSS——
-    // 下载可用性优先于通道纯粹性。
     if (res && (res.status < 300 || res.status === 416)) {
       return await wrapUpstream(res, method)
     }
@@ -2966,7 +2894,6 @@ async function relayOpen(env, key, method, range, prefer) {
 }
 
 /**
- * 直探测中继活路（不做 OSS 回落）：auto 选路用。
  * 401/403 = 令牌被拒；5xx = 中继故障；网络异常 = 不可达；其余（含 404）算活。
  */
 async function relayProbe(env, key) {
@@ -3014,9 +2941,6 @@ function relayRespond(relay, method, fileName) {
     return new Response(null, { status: relay.status, headers: out })
   }
 
-  // 有原生上游流时直接透传：运行时的流转发无需手动 read，
-  // 也绕开了「read() 的块不保证是 Uint8Array」的格式差异（曾因按 .length
-  // 判断把块全部跳过，表现为 200 但 0 字节）。
   if (relay.body) {
     return new Response(relay.body, { status: relay.status, headers: out })
   }
@@ -3037,7 +2961,6 @@ function relayRespond(relay, method, fileName) {
           return
         }
         if (value) {
-          // 运行时的块不保证是 Uint8Array（也可能是 ArrayBuffer）——统一成字节视图
           const bytes = value instanceof Uint8Array ? value : new Uint8Array(value.buffer || value)
           if (bytes.length) controller.enqueue(bytes)
         }
@@ -3076,13 +2999,8 @@ function parseListXml(xml) {
 }
 
 /**
- * 解析中继 `?list` 的响应。中继返回的是 JSON（数组或 `{ objects, isTruncated }`，
- * 元素既可以是裸键串，也可以是 `{ key, size, lastModified }` 及其首字母大写形态）；
- * 若中继换版本改成透传 OSS 的 XML，则退一级用 XML 再试。两者都解不动返回 null，
- * 由调用方回落 OSS 列举 —— 清单以桶为准，猜不得。
  *
  * `truncated` 必须原样带出：这份清单会被用来判断「某个键到底在不在桶里」，
- * 拿一份被截断的清单去判「不存在」，会把真实存在的对象误判成无主记录。
  */
 function parseRelayList(text) {
   let data = null
@@ -3205,7 +3123,6 @@ async function handleDlTicket(request, env, ctx) {
     return json({ error: '下载服务未配置' }, 503, request, env)
   }
   // 票据签名密钥是下载链唯一的完整性保证。缺失时 HMAC 会用空密钥，签名可离线复算，
-  // 任何人都能伪造出有效票据直取 OSS —— 宁可整条链路停摆，也不能退化成无签名。
   if (!String(env.DL_SIGN_SECRET || '').trim()) {
     console.error('dl-ticket: DL_SIGN_SECRET missing')
     return json({ error: '下载服务未配置（签名密钥缺失）' }, 503, request, env)
@@ -3215,7 +3132,6 @@ async function handleDlTicket(request, env, ctx) {
   if (!dlKeyOk(key)) return json({ error: '下载地址无效' }, 400, request, env)
 
   // 配额键必须由服务端派生：客户端 fp 可任意轮换，等于没有每日限额。
-  // 有设备码用设备码；没有设备码退化为「可信 IP + UA」摘要。
   const device = deviceIdOf(request)
   const ua = String(request.headers.get('user-agent') || '').slice(0, 128)
   const fp = device || `ip:${clientIpOf(request)}|ua:${ua}`
@@ -3278,9 +3194,6 @@ async function handleDlTicket(request, env, ctx) {
       console.error('dl gate error:', err && err.message)
     }
 
-    // 设备码是客户端自报的，轮换一次就是一个新桶，等于没有每日限额。
-    // 这里再按可信 IP 记一本更宽的账（默认每设备额度 ×8），把「换设备码刷下载」压回去，
-    // 又不会误伤整间教室共用一个出口 IP 的常见场景。
     if (device) {
       const ipCap = ipDailyCapOf(S, dayLimit)
       if (ipCap > 0) {
@@ -3312,7 +3225,6 @@ async function handleDlTicket(request, env, ctx) {
     }
   }
 
-  // 上面 file-get 已经把登记项读回来了，这里不再重复一次远程往返。
   const rec = (reg && reg.file) || null
   const size = rec && Number.isFinite(Number(rec.size)) ? Number(rec.size) : 0
 
@@ -3326,14 +3238,11 @@ async function handleDlTicket(request, env, ctx) {
 
   const exp = Math.floor(Date.now() / 1000) + ticketTtl
   const origin = new URL(request.url).origin
-  // /api/dl 入口：中继与后端直连都走它，上游由票据里的 m 参数决定
   const backendReady = relayReady || ossReady
 
   const directTtl = directTtlFor(size)
-  // 直链只对已登记对象签发：否则 soft/、releases/ 下任意 key 都能被探测签名。
   const directPath = rec ? await buildDirectUrl(env, key, dlFileName(key), directTtl) : null
 
-  // 双方法优先级（auto）：ECS 中继（内网取流，不计 OSS 公网）→ 后端直连 OSS → 浏览器直连
   let mode
   if (want === 'auto') {
     if (relayReady && !relayFull) mode = 'relay'
@@ -4178,7 +4087,6 @@ async function blobKv() {
           async delete(key) {
             await store.delete(blobKey(key))
           },
-          // 枚举同前缀的键（Blob SDK 支持 list；键按段编码存储，这里还原回原始键）
           async list(prefix) {
             const res = await store.list({ prefix: blobKey(prefix), consistency: 'strong' })
             return (res.blobs || []).map((b) =>
@@ -4314,7 +4222,6 @@ async function gateQuota(kv, name, body) {
   const key = 'gate:q:' + String(name).slice(0, 80)
   let rec = (await kvJson(kv, key)) || null
   if (!alive(rec) || rec.day !== day) rec = { day, n: 0 }
-  // limit <= 0 视为不限：既不计次也不拦（后台把每日下载次数设成 0 就是关掉限制）
   if (limit <= 0) return { allowed: true, day, used: Number(rec.n) || 0, limit: 0, unlimited: true }
   if (rec.n >= limit) return { allowed: false, day, used: rec.n, limit }
   rec.n += 1
@@ -4425,7 +4332,6 @@ async function gateRegistry(kv, body) {
     return { ok: true, count: filesOut.length, files: filesOut }
   }
   if (op === 'bytes-add') {
-    // relay = ECS 中继内网取流（不计 OSS 公网）；backend / direct 都经 OSS 公网，计入 direct
     const mode = body.mode === 'relay' ? 'relay' : 'direct'
     const bytes = Math.max(0, Number(body.bytes) || 0)
     const month = gateMonth()
@@ -4503,13 +4409,11 @@ async function gateRegistry(kv, body) {
 async function gateAnn(kv, body) {
   const op = String(body.op || '')
   const pairCode = String(body.pairCode || '')
-  // 生效参数由调用方随请求带来（见 announceOp），缺省回落到常量
   const C = body && body.cfg && typeof body.cfg === 'object' ? body.cfg : {}
   const annTtlSec = Number(C.ttlSec) > 0 ? Number(C.ttlSec) : ANN_TTL
   const annRateMs = Number.isFinite(Number(C.rateMs)) ? Number(C.rateMs) : ANN_RATE_MS
   const pairDeviceMax = Number(C.pairDeviceMax) > 0 ? Number(C.pairDeviceMax) : ANN_PAIR_DEVICE_MAX
   if (op === 'ann-send') {
-    // 按来源（IP + 设备码摘要）限速：仅按 pairCode 限流时，攻击者可轮换 6 位码刷屏。
     const src = String(body.src || '').slice(0, 40)
     if (src && body.rate !== false) {
       const srcKey = 'gate:ann:s:' + src
@@ -4536,7 +4440,6 @@ async function gateAnn(kv, body) {
       const t = v && typeof v === 'object' ? v.t : v
       if (!Number.isFinite(t) || t < cutoff) { delete reg[dev]; cleaned = true }
     }
-    // 只有真的清掉了过期项才回写：整表无条件写会和并发的 ann-poll 心跳互相覆盖
     if (cleaned) await kvSave(kv, regKey, reg)
     let targets
     if (Array.isArray(body.targets)) {
@@ -4564,13 +4467,10 @@ async function gateAnn(kv, body) {
     const name = String(body.name || '').slice(0, 32)
     const regKey = 'gate:ann:d:' + pairCode
     const msgKey = 'gate:ann:m:' + pairCode
-    // 注册表与待取消息互不依赖：并行读，少一个往返。poll 每台设备几十秒一次，
-    // 单次往返在边缘存储上是数百毫秒，串行读会直接顶到客户端超时。
     const [regRaw, msg] = await Promise.all([kvJson(kv, regKey), kvJson(kv, msgKey)])
     const reg = regRaw || {}
     const prev = reg[deviceId]
     const now = Date.now()
-    // 空注册表视为新配对码，按来源限量；已有设备的老码不受影响
     if (!prev && Object.keys(reg).length === 0 && body.ipHash && body.cfg && body.cfg.newPairMax) {
       const day = new Date(now).toISOString().slice(0, 10)
       const quotaKey = `ann:pair:${body.ipHash}:${day}`
@@ -4580,8 +4480,6 @@ async function gateAnn(kv, body) {
       })
       if (!next) return { ok: false, error: 'pair_quota' }
     }
-    // 轮询是高频行为（每台设备几十秒一次），每次整表回写的成本远高于信息价值：
-    // 绑定有效期是 12 小时，心脏跳动到分钟级足够。只有首次登记、改名、心跳过期才落盘。
     const stale = !prev || now - (Number(prev.t) || 0) > ANN_TOUCH_MS
     if (stale || String((prev && prev.n) || '') !== name) {
       // 单个配对码下最多登记这么多台在线设备，防止用随机设备码把注册表撑大
@@ -4608,7 +4506,6 @@ async function gateAnn(kv, body) {
     return { ok: true, msg }
   }
   if (op === 'ann-list') {
-    // 管理端或已与该配对码绑定（至少轮询过一次）的设备才能看设备列表，
     // 避免拿到 6 位码后匿名枚举教室里在线的是谁。
     // 注意：poll 本身不需要鉴权，攻击者可以先 poll 注册自己的设备码再 list，
     // 所以路由层（handleAnnounceList）必须用管理令牌兜底，这里的绑定校验只是补充。
@@ -4900,7 +4797,6 @@ async function handlePreview(request, env) {
   let initial = null
   try {
     if (method === 'GET' && relay.status === 200) {
-      // 完整响应直接检查原流前 12 字节，再把前缀与剩余流交给限量流。
       initial = await readPreviewPrefix(relay, PREVIEW_HEADER_BYTES)
     } else {
       // HEAD 和 Range 的正文不从对象第 0 字节开始，必须另取前缀做魔数校验。
@@ -4948,8 +4844,6 @@ async function handlePreview(request, env) {
 async function announceOp(env, payload) {
   if (!env.DL_GATE) return null
   try {
-    // 参数随请求下发：门实现（本地 gateDispatch 或 Durable Object）只拿到 kv，
-    // 不能自己读设置，所以由这里带上当前的生效值。
     const S = await settingsOf(env)
     const body = Object.assign({}, payload, {
       cfg: {
@@ -5019,9 +4913,6 @@ async function handleAnnouncePoll(request, env) {
     return json({ error: 'bad_request' }, 400, request, env)
   }
 
-  // 新配对码按来源限量。这一步原先在这里预读一次注册表来判断「是不是新码」，
-  // 而 ann-poll 内部马上又读同一条记录 —— poll 是高频路径，重复往返直接体现在首字节延迟上，
-  // 因此判断与计数都下沉到 gateAnn，在它已读到注册表之后再做。
   const ipHash = (await sha256Hex(reqIp(request))).slice(0, 24)
   const out = await announceOp(env, { op: 'ann-poll', deviceId, pairCode, name, ipHash })
   if (!out) return json({ error: 'internal' }, 500, request, env)
@@ -5050,8 +4941,6 @@ async function handleAnnouncePoll(request, env) {
 }
 
 async function handleAnnounceList(request, env) {
-  // 设备列表（id/name/ts）属于管理端数据：只凭 6 位配对码就能匿名枚举在线设备，
-  // 因此与 /api/files 等管理路由一致，要求 X-Purge-Token。
   if (!adminOk(request, env)) return json({ error: '未授权' }, 401, request, env)
   const url = new URL(request.url)
   const pairCode = (url.searchParams.get('pairCode') || '').trim()
@@ -5065,20 +4954,11 @@ async function handleAnnounceList(request, env) {
   return json({ ok: true, devices: out.devices || [] }, 200, request, env)
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 正版校验
-//
-// 桌面端仓库公开，客户端里任何判定都能被改掉，所以判定放在服务端：
 // 官方包里由打包脚本注入一份构建签名（build-stamp.txt），请求头带上；
-// 服务端验签通过就下发短期令牌，非官方构建只能靠激活码换令牌。
-//
 // 协议与迁移顺序见 csh-win7-repo/docs/正版校验与服务端接入.md，
-// 客户端实现见 src/Services/License/。
-// ══════════════════════════════════════════════════════════════════════
 
 const LIC_ACTIVATE_PATH = '/api/license/activate'
 
-// ── 浏览器 JS 挑战（仅页面导航，API/资源不走这里）────────────────────
 const CHALLENGE_COOKIE = 'csh_clr'
 const CHALLENGE_TTL_MS = 10 * 60 * 1000
 const CHALLENGE_MARK_MS = 10 * 60 * 1000
@@ -5271,8 +5151,6 @@ async function handleChallenge(request, env, url) {
 }
 
 
-// 需要校验的路由。mirror-sign / dl / dl-ticket / icon / status 不在此列：
-// 网页端与下载链路也在用，且下载侧另有票据与限额。
 const LIC_GATED_PREFIXES = ['/api/submit', '/api/echocave', '/api/feedback', '/api/oss-sign', '/api/announce/']
 
 const LIC_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
@@ -5294,14 +5172,7 @@ const LIC_DENY_BODY = {
   code: 'csh_license_required',
 }
 
-// ── 管理后台（登录 / 激活码签发）─────────────────────────────────────
-//
-// 后台页面是静态 HTML（functions/admin.js），数据全部走 /api/admin/*。
 // 会话用 HttpOnly Cookie + HMAC 签名，密钥取 CSH_ADMIN_SESSION_SECRET，
-// 未配置时回落 CSH_LICENSE_SECRET；生产环境建议两者分开。
-//
-// 激活码本身仍是纯离线校验（见 licVerifyCode），后台只负责签发与对账：
-// 签发记录、激活记录都存在状态存储里，用于列表展示与封禁，删掉记录不影响
 // 已发出的码可用性 —— 要真正作废只能吊销（仅对未激活生效）或轮换密钥。
 
 const ADM_COOKIE = 'csh_adm'
@@ -5398,12 +5269,6 @@ function admSameOrigin(request) {
   }
 }
 
-/**
- * 真实客户端 IP：只信任边缘会覆盖写入的头（EdgeOne: EO-Connecting-IP，
- * Cloudflare: CF-Connecting-IP）；退化到 XFF 时取**最后一段**——首段由客户端
- * 自行填写，用它做限流会被伪造头直接绕过。eagleeye-real-ip 是阿里云头，
- * EdgeOne 不会覆盖，客户端可以随便填，因此不参与判定。
- */
 function clientIpOf(request) {
   const h = request.headers
   for (const name of ['eo-connecting-ip', 'cf-connecting-ip', 'true-client-ip', 'x-real-ip']) {
@@ -5430,7 +5295,6 @@ function deviceIdOf(request) {
   const did = String(request.headers.get('x-csh-did') || '').trim()
   const dev = String(request.headers.get('x-csh-device') || '').trim()
   const pick = (v) => (deviceIdOk(v) ? v : '')
-  // Device 作为“人”的主键，Did 作为硬件信号/别名；CSH_DEVICE_KEY=did 可回滚。
   if (DEVICE_KEY_MODE === 'did') return pick(did) || pick(dev)
   return pick(dev) || pick(did)
 }
@@ -5447,7 +5311,6 @@ async function rememberDeviceAlias(kv, did, dev, now) {
 
 /** 定长比较，避免按字符提前返回泄漏密码前缀。 */
 /**
- * 服务间调用令牌：观测台等受信后端用它调用 /api/admin/*，无需浏览器会话。
  * 只接受 Authorization: Bearer 或 X-CSH-Admin-Token，且令牌必须足够长。
  */
 function admServiceOk(request, env) {
@@ -5505,7 +5368,6 @@ async function admIndex(kv, key) {
 }
 
 async function admIndexSave(kv, key, list) {
-  // 设备索引单独放宽：一间机房动辄上百台，按激活码的 200 条会把早进来的设备挤掉。
   const cap = key === ADM_DEV_INDEX_KEY ? ADM_DEV_INDEX_CAP : ADM_INDEX_CAP
   await kvSave(kv, key, list.slice(0, cap))
 }
@@ -5561,7 +5423,6 @@ async function licRecordActivation(kv, info) {
       hit.n = Number(hit.n || 0) + 1
       await admIndexSave(kv, ADM_CODE_INDEX_KEY, codes)
     } else if (serial > 0) {
-      // 由外部签发工具生成、后台没有记录的码：补一条便于对账
       codes.unshift({ s: serial, c: '', at: 0, note: '外部签发', ext: 1, u: info.device, ua: now, n: 1 })
       await admIndexSave(kv, ADM_CODE_INDEX_KEY, codes)
     }
@@ -5585,22 +5446,10 @@ async function licRecordActivation(kv, info) {
 }
 
 /**
- * 设备触点：凡带设备码的客户端请求都记入 lic:d:<device> 与后台设备索引，
- * 不论是否激活过——封禁、对账都以这里见过的设备为准。
  * 同一设备至多每 6 小时刷新一次时间戳，避免每个请求都写存储。
  */
 const LIC_TOUCH_TTL_MS = 6 * 3600 * 1000
 
-/**
- * 在线登记。
- *
- * 早先「在线」只认教室喊话的轮询心跳，导致两类设备永远不出现：
- * 没在设置里打开定期轮询的（出厂默认关），以及只想用主界面、不碰喊话的。
- * 现在改为：凡带设备码的接口请求都算一次在线心跳，与喊话是否开启无关。
- *
- * 档案表 lic:d:<device> 仍按 6 小时节流（写的是首次出现、构建号这类低频信息）；
- * 在线状态单独存一张小表，按 60 秒节流，二者解耦。
- */
 const ONLINE_KEY = 'dev:live'
 
 /** 在线窗口：心跳 60 秒一次，窗口取 5 倍，容忍连续几次丢包或写冲突。 */
@@ -5609,13 +5458,6 @@ const ONLINE_WINDOW_MS = 300 * 1000
 /** 在线心跳最小落盘间隔。 */
 const ONLINE_TOUCH_MS = 60 * 1000
 
-/**
- * 记一笔在线。整表读改写没有条件写，并发时后写者会覆盖先写者 ——
- * 每分钟一次心跳、五分钟窗口，丢一两次不影响判定，故不做分片。
- *
- * 隔离实例内再加一层内存节流：同一台设备一分钟内只落盘一次，
- * 这样高频接口（下载取票等）不会为了运营统计每次都读一遍在线表。
- */
 const ONLINE_MEMO = new Map()
 const ONLINE_MEMO_CAP = 2000
 
@@ -5674,14 +5516,12 @@ async function licTouchDevice(env, request) {
     try { await rememberDeviceAlias(kv, did, dev, now) } catch {}
   }
 
-  // 在线状态与档案刷新解耦：在线判定要分钟级精度，档案只记首次出现与构建号。
   try {
     await touchOnline(kv, device, now)
   } catch {}
 
   if (prev && now - lastAt < touchTtlMs) return
 
-  // 只有“首次出现”的设备才消耗配额；老设备刷新不计数
   if (!prev) {
     const ipHash = (await sha256Hex(reqIp(request))).slice(0, 24)
     const day = new Date(now).toISOString().slice(0, 10)
@@ -5722,21 +5562,12 @@ async function licTouchDevice(env, request) {
   } catch {}
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 设备信誉
-//
-// 设备码由客户端上报（SystemIdentification.GetSystemIdForPublisher 等），
-// 服务端据此做两件事：
-//   1. 封禁优先：命中直接 429，换网/换 IP 也甩不掉；
 //   2. 敏感接口按设备限速：超每分钟/每日上限即 429，并记一条违规事件。
-// 通过时把最近活动写入 lic:ev:<device>（每 10 分钟最多一条），便于事后回溯。
-// ══════════════════════════════════════════════════════════════════════
 
 const REP_EVENT_PREFIX = 'lic:ev:'
 const REP_EVENT_CAP = 80
 const REP_EVENT_THROTTLE_MS = 10 * 60 * 1000
 
-// 路径 → [每分钟参数键, 每日参数键, 出厂每分钟, 出厂每日]。未列出的 /api/* 只做封禁检查。
 const REP_TIER_BASE = [
   ['/api/dl-ticket', 'repDlTicketMin', 'repDlTicketDay', 60, 1200],
   ['/api/oss-sign', 'repOssSignMin', 'repOssSignDay', 40, 800],
@@ -5745,7 +5576,6 @@ const REP_TIER_BASE = [
   ['/api/echocave', 'repEchoMin', 'repEchoDay', 20, 200],
   ['/api/feedback', 'repFeedbackMin', 'repFeedbackDay', 10, 100],
   ['/api/license/activate', 'repActivateMin', 'repActivateDay', 10, 60],
-  // 在线心跳：客户端 60 秒一次，留足重连余量；它没有业务副作用，但不能被当成免限速的探测口
   ['/api/ping', 'repPingMin', 'repPingDay', 12, 2000],
 ]
 
@@ -5773,7 +5603,6 @@ async function repLogEvent(kv, device, ev) {
   const key = REP_EVENT_PREFIX + device
   try {
     const prev = (await kvJson(kv, key)) || null
-    // 同类事件 10 分钟只记一条；换类型（request → rate_limited）立即补记，便于回溯。
     if (prev && Number.isFinite(prev.at) && Date.now() - prev.at < REP_EVENT_THROTTLE_MS && prev.k === ev.kind) return
     const events = Array.isArray(prev && prev.events) ? prev.events : []
     events.unshift({ ts: Date.now(), ...ev })
@@ -5800,22 +5629,11 @@ async function repCheck(kv, device, tier, pathname) {
   rec.mn += 1
   await kvSave(kv, key, rec)
   await repLogEvent(kv, device, { kind: 'request', path: pathname })
-  // 还没超限、但已逼近分钟上限：交给风险引擎作为“短时突发”的一个信号，
-  // 不在这里直接拒绝——单看瞬时频率容易误伤正常批量操作。
   const burst = rec.mn >= Math.max(3, Math.ceil(tier.perMin * 0.75))
   return { ok: true, used: rec.n, limit: tier.perDay, burst }
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 恶意请求初步识别（多因子累计风险分）
-//
-// 原则：
-//   1. 只识别、不自动封禁；最终动作由运维在观测台确认；
-//   2. 没有单一信号能把分数推到“高风险”——单项权重上限 35，高风险阈值 60，
 //      必须多个维度同时命中（例如探测路径 + 扫描器 UA）才会升高；
-//   3. 分数按 30 分钟半衰期衰减，短时扫描会累积，正常使用会自然回落；
-//   4. 只在命中信号时写存储，并按 30 秒/键节流；正常请求不产生额外 KV 开销。
-// ══════════════════════════════════════════════════════════════════════
 
 const RISK_DEVICE_PREFIX = 'lic:risk:d:'
 const RISK_IP_PREFIX = 'lic:risk:i:'
@@ -5828,8 +5646,6 @@ const RISK_HIGH = 60
 const RISK_MEDIUM = 35
 const RISK_LOW = 15
 
-// 历史证据：回溯扫描只处理“风险引擎上线前”的存量记录，用更长的半衰期（3 天）
-// 让旧证据逐步淡出，而不是一上来就按 30 分钟衰减归零。
 const RISK_HIST_HALF_MS = 3 * 86400000
 const RISK_EVIDENCE_CAP = 400
 const RISK_PATH_WINDOW_MS = 15 * 60 * 1000
@@ -5837,7 +5653,6 @@ const RISK_PATH_CAP = 60
 const RISK_COMBO_GAP_MS = 15 * 60 * 1000
 const RISK_BACKFILL_KEY = 'lic:risk:backfill'
 
-// 自动封禁：模型高置信 + 规则佐证（或同一来源短时重复）才落封禁，
 // 默认开启，用环境变量调时长/阈值/白名单，不在代码里写死。
 const RISK_IP_BAN_PREFIX = 'lic:banip:'
 const RISK_IP_BAN_INDEX_KEY = 'lic:banip:idx'
@@ -5851,23 +5666,17 @@ const RISK_HP_TTL_MS = 3 * 86400000
 const RISK_HP_CACHE_MS = 60 * 1000
 const RISK_ML_HIT_WINDOW_MS = 10 * 60 * 1000
 const RISK_ML_HIT_CAP = 40
-// 凭据文件快速通道：扫描器往往每次只探一个路径、分多批上报，
-// 因此按 IP 在窗口内累计“不同凭据路径”，达到阈值立即封禁。
 const RISK_CRIT_PATH_PREFIX = 'lic:risk:crit:'
 const RISK_CRIT_PATH_WINDOW_MS = 15 * 60 * 1000
 const RISK_CRIT_PATH_CAP = 24
-// 误报信任名单：管理员解封并标记误报后短期不参与自动封禁，用于压低误报。
 const RISK_TRUST_PREFIX = 'lic:risk:trust:'
 const RISK_TRUST_INDEX_KEY = 'lic:risk:trust:idx'
 const RISK_TRUST_CAP = 300
-// 这些规则信号本身不足以判死刑，但足以佐证模型的高置信判断。
 // 注意：脚本 UA（curl/wget/python 等）和缺少 UA 都不在此列——命令行客户端与 SDK
-// 本来就可能这样发请求，只能作为低权重观测，不能用来佐证封禁。
 const RISK_AUTOBAN_STRONG = [
   'probe_path', 'sensitive_query', 'scanner_ua', 'headless_ua', 'bad_method',
   'bad_device_id', 'dl_probe', 'mirror_path', 'mirror_repo_probe',
   'header_abuse', 'missing_device',
-  // dl_range_abuse 不在此列：多线程下载器可能一次请求多段 Range，只能作为累计分数。
 ]
 
 function riskEnvFlag(env, name, fallback) {
@@ -5920,8 +5729,6 @@ function riskAutoBanCfg(env, S) {
   cfg.challengeScore = clamp(pick('riskChallengeScore', riskEnvNum(env, 'CSH_RISK_CHALLENGE_SCORE', 0.72, 0.5, 0.999)), 0.5, 0.999, 0.72)
   cfg.minPaths = clamp(pick('riskBanMinPaths', riskEnvNum(env, 'CSH_RISK_BAN_PATHS', 2, 2, 10)), 2, 10, 2)
   cfg.trustHours = clamp(pick('riskTrustHours', riskEnvNum(env, 'CSH_RISK_TRUST_HOURS', 24, 0, 168)), 0, 168, 24)
-  // 处置分级：mark 只记录、throttle 标记建议限流、ban 才真正动作。
-  // 动作线高于单信号权重，保证“一个指标不判死刑”；同一对象的历史分会按半衰期衰减后继续累计。
   cfg.markLine = clamp(pick('riskMarkLine', RISK_LOW), 1, 100, RISK_LOW)
   cfg.throttleLine = clamp(pick('riskThrottleLine', RISK_MEDIUM), 1, 100, RISK_MEDIUM)
   cfg.actionLine = clamp(pick('riskActionLine', riskEnvNum(env, 'CSH_RISK_ACTION_LINE', 70, 1, 100)), 1, 100, 70)
@@ -5931,7 +5738,6 @@ function riskAutoBanCfg(env, S) {
   cfg.mirrorOn = pick('riskMirrorBan', riskEnvFlag(env, 'CSH_RISK_MIRROR_BAN', true)) !== false
   cfg.siteOn = pick('riskSiteBan', riskEnvFlag(env, 'CSH_RISK_SITE_BAN', true)) !== false
   cfg.deviceLink = pick('riskDeviceLink', riskEnvFlag(env, 'CSH_RISK_DEVICE_LINK', true)) !== false
-  // 分面阈值与联动时长：只统计窗口内的新增证据，调大更保守。
   cfg.ossHits = clamp(pick('riskOssHits', riskEnvNum(env, 'CSH_RISK_OSS_HITS', 4, 2, 500)), 2, 500, 4)
   cfg.dlHits = clamp(pick('riskDlHits', riskEnvNum(env, 'CSH_RISK_DL_HITS', 8, 2, 500)), 2, 500, 8)
   cfg.mirrorHits = clamp(pick('riskMirrorHits', riskEnvNum(env, 'CSH_RISK_MIRROR_HITS', 6, 2, 500)), 2, 500, 6)
@@ -5943,7 +5749,6 @@ function riskAutoBanCfg(env, S) {
   cfg.siteBanMin = clamp(pick('riskSiteBanMin', riskEnvNum(env, 'CSH_RISK_SITE_BAN_MIN', 30, 1, 1440)), 1, 1440, 30)
   cfg.learnOn = pick('riskLearnOn', riskEnvFlag(env, 'CSH_RISK_LEARN', true)) !== false
   cfg.learnMin = clamp(pick('riskLearnMin', riskEnvNum(env, 'CSH_RISK_LEARN_MIN', 20, 5, 500)), 5, 500, 20)
-  // 网段连坐：默认开启，阈值保守；/24 与 /64 以外的网段不会被封。
   cfg.netOn = pick('riskNetBan', riskEnvFlag(env, 'CSH_RISK_NETBAN', true)) !== false
   cfg.netMinIps = clamp(pick('riskNetMinIps', riskEnvNum(env, 'CSH_RISK_NET_MIN_IPS', 3, 2, 10)), 2, 10, 3)
   cfg.netMinHits = clamp(pick('riskNetMinHits', riskEnvNum(env, 'CSH_RISK_NET_MIN_HITS', 12, 3, 200)), 3, 200, 12)
@@ -6021,14 +5826,11 @@ const RISK_WEIGHTS = {
   oss_list: 4,
   site_drop: 20,
   site_critical: 60,
-  // 模型只作辅助证据：阈值以上给基础分，高置信再加一档，仍不足以单独判高风险。
   ml_anomaly: 10,
   ml_high: 18,
   ml_repeat: 12,
 }
 
-// 单类信号的累计上限。权重只表示“命中一次”的分量，重复命中不能无限叠加：
-// 命令行/HTTP 客户端天然可能不带 UA，若按次累加，几十个正常请求就能把一个设备堆成高
 // 风险。所有上限都低于 RISK_HIGH，单一信号再高频也无法单独定性，必须多类证据叠加。
 const RISK_SIGNAL_CAP = {
   script_ua: 20, bot_ua: 16, err4xx: 20, burst: 20,
@@ -6107,7 +5909,6 @@ const RISK_LABELS = {
 // 由引擎根据上下文推导，不接受请求特征直接注入。
 const RISK_DERIVED = new Set(['multi_probe', 'path_sweep', 'combo', 'repeat_offender'])
 
-// 可参与“动作判定”的独立证据：单条权重足以说明问题，但仍需与动作线/证据数一起判断。
 const RISK_STRONG_SIGNALS = new Set([
   ...RISK_AUTOBAN_STRONG,
   'oss_auth_fail', 'oss_list_abuse', 'oss_delete',
@@ -6134,11 +5935,7 @@ function riskLevelOf(score) {
 }
 
 /**
- * 统一处置分级。置信度是同一对象（IP/设备）实时分与历史衰减分的较大值，
- * 可与历史证据累加。低于动作线只标记；到线且证据不足也只标记。
- *   mark      记录观察，不阻断
  *   throttle  标记“建议限流”，仍不阻断（避免单一频率指标误伤下载器）
- *   ban       允许执行封禁
  */
 function riskDecisionOf(score, evidence, paths, cfg) {
   const conf = Math.max(0, Math.min(100, Math.round(Number(score) || 0)))
@@ -6197,11 +5994,6 @@ function riskPathSignals(path, search) {
   return out
 }
 
-/**
- * UA 分类：扫描器 > 无头浏览器 > 脚本客户端 > 采集爬虫。
- * 空 UA 不作为风险信号：命令行客户端、HTTP SDK、健康检查天然可以不带 UA，
- * 扫描行为由 probe_path / scanner_ua / 4xx 等真正的攻击特征负责识别。
- */
 function riskUaSignal(ua) {
   const text = String(ua || '')
   if (!text) return {}
@@ -6217,7 +6009,6 @@ function riskMethodSignal(method) {
   return ['GET', 'HEAD', 'POST', 'OPTIONS'].includes(m) ? {} : { bad_method: m }
 }
 
-// 分面识别：同一组请求特征在不同接口面上含义不同。下载面看签名/Range/外链，
 // OSS 面看签发/列举/删除/鉴权失败，镜像面看目标地址与仓库路径，站点面沿用通用探测。
 const RISK_SURFACE = new Map([
   ['/api/dl', 'download'],
@@ -6261,7 +6052,6 @@ function riskSurfaceOfEvent(ev) {
   return riskSurfaceOf(ev && ev.path)
 }
 
-// 同站判定用后两级域名（classsoftwarehub.cn / 132614.xyz），够用且不需要 PSL。
 function riskRootHost(host) {
   const parts = String(host || '').toLowerCase().split('.').filter(Boolean)
   return parts.length <= 2 ? parts.join('.') : parts.slice(-2).join('.')
@@ -6325,7 +6115,6 @@ function riskSurfaceSignals(surface, request, url) {
     return { ...out, ...riskTargetSignals(surface, url.search) }
   }
   if (surface === 'oss') {
-    // /api/files 需要管理员令牌：正常列举不产生风险记录，只有异常前缀才当作探测。
     // 鉴权失败由响应后的 401/403 统一计入，避免把后台分页拉取误判成 OSS 枚举。
     const out = {}
     if (url.pathname === '/api/files') {
@@ -6400,10 +6189,7 @@ function riskHistSignalsOfEvent(ev) {
   return out
 }
 
-// ── 轻量请求风险模型（特征哈希 + 逻辑回归）────────────────────────────
-// 与 tools/train-risk-model.mjs 共用同一套 token/向量化规则（RISK_ML_FEATURE 固定版本号）。
 // 模型存在 KV（lic:risk:model），运行时只读、按 60 秒缓存；模型缺失或损坏时规则引擎照常工作。
-// 权重刻意压得比规则信号低：单靠模型不足以判高风险，只作为叠加证据。
 const RISK_MODEL_KEY = 'lic:risk:model'
 const RISK_MODEL_PREV_KEY = 'lic:risk:model:prev'
 const RISK_LEARN_KEY = 'lic:risk:model:train'
@@ -6445,10 +6231,7 @@ const RISK_ML_DL_SHAPES = [
 const RISK_ML_OSS_KEY_ROOTS = new Set(['gh-mirror', 'icon', 'preview', 'upload', 'release', 'releases', 'assets', 'cache'])
 const RISK_ML_LEN_EDGES = [0, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096]
 const RISK_ML_RANGE_START_EDGES = [0, 1048576, 16777216, 268435456, 4294967296]
-// 模型训练自服务器访问日志，csh-api 只看到 /api/* 路径，分布有差异。
-// 因此模型分只作为“高置信才动作、普通请求不入库”的辅助证据，由 workerFetch 统一判定。
 let riskMlCache = { at: 0, failedAt: 0, model: null }
-// 后台可整体关闭模型推理；回溯与实时共用同一开关（隔离实例内 15 秒内收敛）。
 let riskMlRuntimeOn = true
 
 function riskMlHash(str) {
@@ -6522,7 +6305,6 @@ function riskMlUaClass(ua) {
   return { cls: 'other', vendor: '' }
 }
 
-// 搜索引擎/GitHub 站内跳转是最常见的正常来路，与陌生外站（常出现在伪造 Referer 的攻击里）分开。
 const RISK_ML_WEB_REF_HOSTS = /(^|\.)(google\.[a-z.]+|bing\.com|baidu\.com|duckduckgo\.com|sogou\.com|so\.com|yandex\.[a-z.]+|github\.com|gist\.github\.com)$/
 function riskMlRefClass(referer) {
   const s = String(referer || '').trim()
@@ -6546,7 +6328,6 @@ function riskMlRangeClass(range) {
   if (m[1] && !m[2]) return 'open'
   const start = Number(m[1])
   const end = Number(m[2])
-  // 跨度大不是恶意：IDM/迅雷等下载器会按几十~上百 MB 切片并发取回。
   if (Number.isFinite(end) && end - start > 100 * 1024 * 1024) return 'wide'
   return 'single'
 }
@@ -6608,7 +6389,6 @@ function riskMlTokens(ev) {
   if (RISK_ML_ASSET_EXT.has(ext)) tokens.push('passet')
   if (segs.length) tokens.push(`pfirst:${riskMlNormSeg(segs[0]) || 'empty'}`)
   if (segs.length > 1) tokens.push(`plast:${riskMlNormSeg(segs[segs.length - 1]) || 'empty'}`)
-  // 站点代理有 /gh/<host>/... 与仓库作用域的 /<owner>/gh/<host>/... 两种入口形状。
   if (segs[0] === 'gh' || (segs[1] === 'gh' && segs.length > 2)) {
     const at = segs[0] === 'gh' ? 1 : 2
     tokens.push('pgh')
@@ -6626,14 +6406,12 @@ function riskMlTokens(ev) {
   for (const t of riskMlPathTraits(pathOnly)) tokens.push(`pt:${t}`)
   if (/\/api(\/|$)/.test(lowerPath)) tokens.push('papi')
   if (/\/(login|signin|signup|register|auth)(\/|$)/.test(lowerPath)) tokens.push('pauth')
-  // 下载路径形状：空 UA 的正常发布包/源码下载与“来路不明的抓取”在这类形状上差异最大。
   if (service === 'download') {
     const shape = RISK_ML_DL_SHAPES.find(([re]) => re.test(lowerPath))
     tokens.push(`dl:${shape ? shape[1] : 'other'}`)
   }
   if (service === 'oss') {
     // OSS 正常工作流都带对象键或以 ?list 拉清单；裸根路径只会出现在探测鉴权时。
-    // /api/* 是控制面路由（列举/模式切换），不是对象键，okey 只会把正常调用打成高置信。
     if (segs.length && !lowerPath.startsWith('/api/')) {
       const root = segs[0].toLowerCase()
       tokens.push(`okey:${RISK_ML_OSS_KEY_ROOTS.has(root) ? root : 'other'}`)
@@ -6647,7 +6425,6 @@ function riskMlTokens(ev) {
     else if (last.startsWith('.')) tokens.push('pdotfile')
     else if (last.length >= 24 && /[a-z]/i.test(last) && /\d/.test(last)) tokens.push('prand')
   }
-  // 隐藏目录（.svn/.hg 等）与 .well-known 的语义不同：前者是源码/版本库泄漏探测。
   if (segs.length && segs[0].startsWith('.') && !/^\.well-known$/i.test(segs[0])) tokens.push('pdotdir')
 
   let qp = null
@@ -6694,7 +6471,6 @@ function riskMlTokens(ev) {
       : 'other'
     tokens.push(`qpfx:${cls}`)
   }
-  // 既无对象键也无列举参数的 OSS 请求：正常流量不会这样访问。
   if (service === 'oss' && !segs.length && !hasListQ) tokens.push('osroot')
 
   const uaInfo = riskMlUaClass(ua)
@@ -6702,7 +6478,6 @@ function riskMlTokens(ev) {
   if (uaInfo.vendor) tokens.push(`uav:${uaInfo.vendor}`)
   tokens.push(`ualen:${riskMlLenBucket(String(ua).length)}`)
   tokens.push(`ref:${riskMlRefClass(referer)}`)
-  // Accept 不在服务器访问日志里，历史数据恒为空；用它训练只会让扫描面误报，故不作为特征。
   tokens.push(`range:${riskMlRangeClass(range)}`)
   const rs = riskMlRangeStart(range)
   if (rs) tokens.push(`rstart:${riskMlLenBucket(rs, RISK_ML_RANGE_START_EDGES)}`)
@@ -6718,11 +6493,6 @@ function riskMlTokens(ev) {
   return tokens
 }
 
-/**
- * 稀疏计数：同一 token 落桶后最多计 3 次，再按 L2 归一化。
- * 与训练器的向量空间一致，但运行时不再为 4096 维分配稠密数组——
- * 单次请求通常只有 25~35 个 token，直接累加点积即可；ECS 上批量回溯同样受益。
- */
 function riskMlCounts(tokens, dim) {
   const counts = new Map()
   for (const t of tokens) {
@@ -6911,10 +6681,6 @@ function riskMlExplain(model, ev) {
   }
 }
 
-// 同一键、同一组信号在 30 秒内只写一次；出现新信号（例如先探测、后扫描器）立即补写。
-// 另外在内存里跟踪 15 分钟内的不同路径：扫描器会在几秒内扫过大量路径，
-// 达到 3 / 8 个时强制补写一次，让“多路径探测 / 多路径扫描”能及时体现，
-// 同时其余重复请求仍被节流，不会把 404 洪水放大成写风暴。
 const riskSeen = new Map()
 function riskAllowWrite(key, signals, now, path) {
   const names = Object.keys(signals).sort().join(',')
@@ -7001,13 +6767,6 @@ function riskHistReasons(rec, compact) {
   return compact ? out.map((x) => [x.key, x.n]) : out
 }
 
-/**
- * 上下文推导信号：单看一条请求看不出来的“扫描面”。
- *   multi_probe   15 分钟内命中 ≥3 个不同路径
- *   path_sweep    15 分钟内命中 ≥8 个不同路径
- *   combo         同一窗口内 ≥4 类信号（每 15 分钟最多记一次）
- *   repeat_offender 历史证据仍有效时再次命中
- */
 function riskDerive(rec, signals, meta) {
   const out = {}
   const now = meta.now
@@ -7128,10 +6887,6 @@ async function riskApply(kv, kind, key, id, signals, meta) {
   return rec
 }
 
-/**
- * 历史证据批量入账：同一批事件读一次、写一次；证据哈希去重，重复执行不会叠加。
- * 历史分每次都由 hb 计数重算（而不是在原分上累加），因此天然幂等。
- */
 async function riskHistApplyMany(kv, kind, key, id, events, meta) {
   if (!Array.isArray(events) || !events.length) return { added: 0, skipped: 0 }
   const storageKey = (kind === 'd' ? RISK_DEVICE_PREFIX : RISK_IP_PREFIX) + key
@@ -7142,8 +6897,6 @@ async function riskHistApplyMany(kv, kind, key, id, events, meta) {
   let added = 0
   let skipped = 0
   let newest = Number(rec.hat) || 0
-  // hm = 已因容量上限被淘汰的最新证据时间。回溯重放时这些旧记录直接跳过，
-  // 否则每次回溯都会把被裁掉的证据重新加进来，去重永远不收敛。
   const droppedBefore = Number(rec.hm) || 0
   for (const ev of events) {
     const ts = Number(ev.ts) || meta.now
@@ -7232,8 +6985,6 @@ function riskSummary(rec, now = Date.now()) {
 }
 
 /**
- * 记录一次风险信号。signals 传 null 表示现场计算请求特征；传 {} 表示只记 extra。
- * 未登记的设备码不建风险记录（否则随机 16 进制 ID 可以无限撑大存储），只记 IP 维度。
  * force=true 时允许记录后台路径（仅用于登录爆破这类必须观测的异常）。
  */
 async function riskObserve(request, env, signals, extra, force) {
@@ -7260,8 +7011,6 @@ async function riskObserve(request, env, signals, extra, force) {
   } catch {}
 }
 
-// ── IP 临时封禁与模型即时处置 ─────────────────────────────────────────
-// 模型在请求路径内同步打分；高置信且被规则佐证（或短时重复）时立即封禁，
 // 下一个请求起由 ipGuard 直接 429。所有时长/阈值/白名单都可由环境变量覆盖。
 const riskIpHashCache = new Map()
 const riskIpBanCache = new Map()
@@ -7269,11 +7018,8 @@ const riskHpCache = new Map()
 const RISK_IP_BAN_CACHE_MS = 15 * 1000
 const riskMlHits = new Map()
 
-// ── 搜索引擎放行 ──────────────────────────────────────────────────────
-// 静态：Google/Bing/Apple 官方 IP 段；动态：gh-dash 对百度/搜狗/360/字节等做 DNS 正反查后写入。
 const CRAWLER_VERIFIED_PREFIX = 'crawl:verified:'
 const CRAWLER_VERIFIED_TTL = 7 * 86400000
-// 官方 IP 段放 KV，运行时热更新；不再靠提交代码触发 EdgeOne 重新构建。
 const CRAWLER_RANGES_KEY = 'lic:crawler:ranges'
 const CRAWLER_RANGES_TTL = 10 * 60 * 1000
 let crawlerRangesCache = { at: 0, appliedAt: 0 }
@@ -7342,7 +7088,6 @@ function riskIpHash(ip) {
 }
 
 /**
- * 记录该 IP 在窗口内命中过的凭据路径，返回合并后的路径表。
  * 只存路径字符串，不存内容；条数封顶，避免被大量伪造路径刷存储。
  */
 async function riskCriticalPathsMerge(kv, key, paths, now) {
@@ -7476,7 +7221,6 @@ function riskMlNote(ip, path, now) {
 }
 
 
-// ── 行为纹理签名：同一自动化脚本即使换 IP/设备，请求头形状和路径类通常不变 ──
 const RISK_TEXTURE_WINDOW_MS = 5 * 60 * 1000
 const RISK_TEXTURE_BLOCK_MS = 5 * 60 * 1000
 const RISK_TEXTURE_MIN_IPS = 60
@@ -7767,9 +7511,7 @@ async function riskHpHit(kv, ip, opts = {}) {
   return rec
 }
 
-// ── 攻击者信誉分 + 网段连坐（2026-11-22） ─────────────────────────────────
 // 信誉分：事件权重累加、24h 半衰期衰减，落 KV 并维护 Top 索引供观测台展示。
-// 连坐：同一 /24（IPv6 /64）窗口内出现多个来源且达到阈值，整体封禁该网段；
 // 复用 IP 封禁账本（ip 字段填 CIDR、src='subnet'），边缘 deny 与人工解封沿用现有链路。
 const RISK_REP_PREFIX = 'lic:risk:rep:'
 const RISK_REP_INDEX_KEY = 'lic:risk:rep:idx'
@@ -7903,7 +7645,6 @@ async function riskRepAdd(kv, ip, weight, kind) {
   await kvSave(kv, RISK_REP_PREFIX + hash, rec)
   riskRepCache.set(hash, { rec, at: now })
   const prevScore = Number(prev && prev.s) || 0
-  // 索引写放大控制：前 3 次、每 5 次、跨过 30/60 阈值时刷新。
   if (rec.n <= 3 || rec.n % 5 === 0 || (prevScore < 30 && s >= 30) || (prevScore < 60 && s >= 60)) {
     await riskRepIndexPut(kv, hash, rec, now)
   }
@@ -8007,7 +7748,6 @@ async function riskNetEvaluate(kv, env, cfg, cidr, now = Date.now()) {
     if (now - v.last > win) continue
     distinct++
   }
-  // 只按“预黑中同网段 IP 访问业务的数量”触发，不掺模型分/命中权重。
   if (distinct < cfg.netMinIps) return null
   if (riskNetProtected(env, cfg, cidr)) return null
   const hash = await riskIpHash(cidr)
@@ -8031,10 +7771,6 @@ async function riskNetEvaluate(kv, env, cfg, cidr, now = Date.now()) {
   return rec
 }
 
-// ── 蜜罐样本专属通道 ──────────────────────────────────────────────────────
-// 蜜罐命中量大，直接写主反馈环会让观测台每 5 条就触发一次增量学习。
-// 这里先落在独立环形缓冲（默认 4×200），由 /honeypot/merge 按“≥200 条且 24h 一次”
-// 批量并入主反馈集，再由既有 learn 流程训练一次；也可手动 force 合并。
 const RISK_HPFB_PREFIX = 'lic:risk:hpfb:'
 const RISK_HPFB_META_KEY = 'lic:risk:hpfb:meta'
 const RISK_HPFB_CHUNKS = 4
@@ -8073,7 +7809,6 @@ async function riskHpfbAdd(kv, input) {
   for (const items of chunks) {
     const at = items.findIndex((x) => x && x.id === id)
     if (at >= 0) {
-      // 重复命中只续期，不新增样本。
       items[at].ts = Date.now()
       return { duplicate: true, id }
     }
@@ -8095,10 +7830,6 @@ async function riskHpfbAdd(kv, input) {
   return sample
 }
 
-/**
- * 批量并入主反馈环：默认 ≥hpLearnMin 且距上次 ≥hpLearnHours 才执行；force 跳过限制。
- * 合并后立即触发一次增量学习（learn=false 可跳过），训练频率由此被压到每天最多一次。
- */
 async function riskHpfbMerge(kv, env, opts = {}) {
   if (!kv) return { ok: false, error: '状态存储不可用' }
   if (!riskEnvFlag(env, 'CSH_HP_LEARN', true)) return { ok: true, disabled: true }
@@ -8128,12 +7859,10 @@ async function riskHpfbMerge(kv, env, opts = {}) {
       else if (r) moved++
     }
   }
-  // 合并后清空专属缓冲（保留计数用于观测）。
   for (let i = 0; i < RISK_HPFB_CHUNKS; i++) {
     try { await kvSave(kv, RISK_HPFB_PREFIX + i, { at: now, items: [] }) } catch {}
   }
   const learn = null
-  // 蜜罐样本只进入独立反馈，不触发模型训练。
   const result = { at: now, processed, moved, duplicate, learn: learn && { ok: !!learn.ok, skipped: learn.skipped, error: learn.error } }
   await kvSave(kv, RISK_HPFB_META_KEY, {
     ...meta, w: 0, pending: 0, merged: meta.merged + processed, lastMergeAt: now, lastResult: result, at: now,
@@ -8262,11 +7991,7 @@ async function handleAdminSubnets(request, env) {
   })
 }
 
-// ── 蜜罐入口：去重 / 限流 / 直封 / 学习分流 ────────────────────────────────
-// 目标：把 90% 的纯噪音（重复弱口令、纯端口爆破）挡在模型和自学习之外。
 //   1) 同 IP+端口+协议+路径+用户名 10 分钟内只算一次；
-//   2) 单 IP 60 秒 >20 次 → 拒绝进入模型（只进预黑/信誉）；
-//   3) 22/23/1080 等端口的纯爆破 → 直接 WAF 封禁，不产生学习样本；
 //   4) 只有带 payload（诱饵、凭据、敏感路径）且模型尚未高置信覆盖的样本才进专属学习通道。
 const HP_INTAKE_DEDUP_MS = 10 * 60000
 const HP_INTAKE_RATE_WINDOW_MS = 60000
@@ -8319,7 +8044,6 @@ async function riskHpIntake(kv, env, list) {
     const isDomain = proto.endsWith('-domain')
     const isBrute = !isDomain && HP_BRUTE_PORTS.has(port) && !decoy && (user || !path)
     if (isBrute) {
-      // 蜜罐只接收：端口爆破仅进预黑与信誉，不在蜜罐侧直接封禁，也不进模型。
       prebanHits.set(ip, (prebanHits.get(ip) || 0) + 1)
       await riskRepAdd(kv, ip, RISK_REP_WEIGHTS.hp, 'hp').catch(() => {})
       continue
@@ -8327,7 +8051,6 @@ async function riskHpIntake(kv, env, list) {
     prebanHits.set(ip, (prebanHits.get(ip) || 0) + 1)
     const overRate = count > HP_INTAKE_RATE_MAX
     if (overRate) {
-      // 高频：只进预黑与信誉，不生成学习样本。
       out.rateLimited++
       await riskRepAdd(kv, ip, RISK_REP_WEIGHTS.hp, 'hp').catch(() => {})
       continue
@@ -8337,7 +8060,6 @@ async function riskHpIntake(kv, env, list) {
     const tokens = riskMlTokens({ method, path, headers: { 'user-agent': ua } })
     let learned = false
     if (payload && tokens.length) {
-      // 模型已经高置信覆盖的普通形状不再重复喂样本；诱饵/复用凭据例外。
       let covered = false
       if (model && !decoy && !reuse) {
         try {
@@ -8361,7 +8083,6 @@ async function riskHpIntake(kv, env, list) {
     const rec = await riskHpHit(kv, ip, { hits, at: now }).catch(() => null)
     if (rec) out.preban++
   }
-  // 蜜罐不参与连坐判定：网段封禁只来自业务面上报。
   return out
 }
 
@@ -8383,7 +8104,6 @@ async function riskIpGuard(request, env, info, signals, url, cfg) {
   const hash = await riskIpHash(ip)
   if (!hash) return null
   const now = Date.now()
-  // 网段连坐：/24 或 /64 被整体封禁时，所有请求（含看起来干净的）直接拒绝。
   const cidr = riskSubnetOf(ip)
   if (cidr) {
     let srec = riskSubnetBanLookup(cidr, now)
@@ -8455,7 +8175,6 @@ function riskLiveVerdict(env, request, url, model, p, signals, repeat, cfg) {
   if (!(p >= Number(model.high))) return null
   const strong = RISK_AUTOBAN_STRONG.filter((k) => signals && signals[k])
   const actP = Math.max(Number(model.high) || 0.85, cfg.mlAct)
-  // 实时请求只有一次机会，证据数少一档：模型高置信本身算一条。
   const minStrong = Math.max(1, (Number(cfg.minEvidence) || 2) - 1)
   if (p >= actP && strong.length >= minStrong) {
     return {
@@ -8466,7 +8185,6 @@ function riskLiveVerdict(env, request, url, model, p, signals, repeat, cfg) {
     }
   }
   // 模型高置信重复也必须有一类真正的规则证据；否则 CLI 正常遍历多个接口
-  // （无 UA、路径各异）会被模型波动单独判成封禁。
   const minHits = Math.max(1, Number(cfg.minHits) || 3)
   const minPaths = Math.max(2, Number(cfg.minPaths) || 2)
   if (strong.length >= 1 && repeat && repeat.n >= minHits && repeat.paths >= minPaths) {
@@ -8480,10 +8198,6 @@ function riskLiveVerdict(env, request, url, model, p, signals, repeat, cfg) {
   return null
 }
 
-/**
- * 设备信誉闸门：返回 null = 放行；返回 Response = 直接回绝（封禁与超限都是 429）。
- * 无设备码的请求不在这里处理，仍由各接口自己的 IP/配额逻辑兜底。
- */
 async function deviceGuard(request, env, info) {
   const url = new URL(request.url)
   if (!url.pathname.startsWith('/api/') || url.pathname.startsWith('/api/admin/')) return null
@@ -8511,7 +8225,6 @@ async function deviceGuard(request, env, info) {
 
   const r = await repCheck(kv, device, tier, url.pathname)
   if (r.ok) {
-    // 逼近分钟上限只是“观测信号”，不在这里拒绝——单一频率指标不足以定性。
     if (r.burst && info) info.burst = `${url.pathname}:${r.used}/${r.limit}`
     return null
   }
@@ -8542,7 +8255,6 @@ async function deviceGuard(request, env, info) {
 }
 
 function licEnforce(env, S) {
-  // 后台显式设置过就以设置为准，否则回落到环境变量的旧语义
   if (S && typeof S.licEnforce === 'boolean') {
     if (S.licEnforce) return true
     const at = Date.parse(String(S.licEnforceAt || ''))
@@ -8640,20 +8352,12 @@ async function licVerifyBuild(buildId, signature, env) {
   return false
 }
 
-/**
- * 归一化用户提交的激活码：去分隔符、转大写，并剥掉签发工具加的可读前缀。
- * 签发端输出 `CSH-XXXX-XXXX-XXXX-XXXX`，本体只有 16 位；用户从聊天窗口复制时
- * 还会夹带空格、全角连字符，所以两端都按同一规则处理。
- */
 function licNormalizeCode(input) {
   const text = String(input || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase()
   return text.length === LIC_CODE_LEN + 3 && text.startsWith('CSH') ? text.slice(3) : text
 }
 
 /**
- * 激活码：16 个字符（Crockford base32 去掉 I/L/O/U）。
- * payload 5 字节 = 签发起始日（自 2020-01-01 的天数, uint16 BE）+ 序列号（uint24 BE）
- * mac     5 字节 = HMAC-SHA256(CSH_LICENSE_SECRET, "code|<payload hex>")[0..5]
  * 纯离线校验，不建表；作废靠换密钥或维护黑名单。
  */
 async function licVerifyCode(code, env) {
@@ -8713,7 +8417,6 @@ async function licVerifyToken(token, device, env) {
   }
   if (!payload || payload.v !== 1) return null
   // 令牌必须绑定设备：早期实现允许 d 为空，那种令牌对所有设备通用，
-  // 一旦随官方包流出就等于一把万能钥匙。这里一并作废。
   if (!payload.d) return null
   if (payload.d !== device) return null
   if (payload.e && payload.e * 1000 <= Date.now()) return null
@@ -8721,14 +8424,10 @@ async function licVerifyToken(token, device, env) {
 }
 
 /**
- * 网页端豁免：浏览器发起的请求没有构建签名，靠 Fetch 元数据与来源识别。
  *
  * <p>这三个头浏览器都禁止页面脚本修改，普通 HTTP 客户端默认一个都不带 —— 提高伪造门槛，
  * 不是安全边界。判定失守的后果是「闸门对网页开放」，所以另外用来源白名单与脚本 UA 兜底：
- * 真的脚本客户端即使补齐三个头，UA 一般也还是 curl/python/okhttp 这一族。</p>
  *
- * <p>严格模式（licBrowserStrict，默认开）要求四件套齐全；关掉后退回旧的两件判决定，
- * 用于线上站点万一被误伤时的应急开关，不需要重新部署。</p>
  */
 const SCRIPT_UA_RE =
   /(?:curl|wget|python|httpx|httpie|aiohttp|okhttp|go-http-client|java\/|libwww|node-fetch|undici|axios|powershell|postmanruntime|insomnia|scrapy|guzzle|restsharp)/i
@@ -8744,7 +8443,6 @@ function licBrowserAllowed(request, env, settings) {
     const site = String(h.get('sec-fetch-site') || '').trim().toLowerCase()
     if (site !== 'same-origin' && site !== 'same-site' && site !== 'cross-site') return false
     const dest = String(h.get('sec-fetch-dest') || '').trim().toLowerCase()
-    // 站点只会用 fetch/XHR 调接口，dest 恒为 empty；导航、图片、脚本加载不走接口
     if (dest && dest !== 'empty') return false
     const ua = String(h.get('user-agent') || '')
     if (ua.length < 12 || SCRIPT_UA_RE.test(ua)) return false
@@ -8773,10 +8471,6 @@ function licLegacyOpen(env, S) {
   return Number.isFinite(at) && Date.now() < at
 }
 
-/**
- * 闸门。返回 null = 放行；{ deny } = 直接回绝；{ headers } = 放行并把响应头合并进真实响应
- * （官方构建首次访问时下发短期令牌，客户端存下后就不再重复验签）。
- */
 async function licenseGuard(request, env) {
   const url = new URL(request.url)
   if (!LIC_GATED_PREFIXES.some((prefix) => url.pathname === prefix || url.pathname.startsWith(prefix))) {
@@ -8789,7 +8483,6 @@ async function licenseGuard(request, env) {
   const build = String(request.headers.get('x-csh-build') || '').trim()
   const signature = String(request.headers.get('x-csh-sig') || '').trim()
 
-  // 封禁先于授权判定：被停用的设备即使令牌仍在有效期内也挡下来
   if (device) {
     const kv = await gateKv()
     const ban = await licBanInfo(kv, device)
@@ -8814,7 +8507,6 @@ async function licenseGuard(request, env) {
   if (build && await licVerifyBuild(build, signature, env)) {
     if (env.CSH_LICENSE_SECRET && device) {
       // 官方构建只发短期令牌：密钥轮换或构建号作废后，最多一个周期自然失效。
-      // 没有设备码就不发 —— 空 d 的令牌对任意设备有效，等于把签名换成了万能令牌。
       const S = await settingsOf(env)
       const officialDays = Math.max(1, Number(S.licOfficialDays) || 30)
       const issued = await licIssueToken(device, 'official', officialDays, env)
@@ -8883,7 +8575,6 @@ async function handleLicenseActivate(request, env) {
     }
   }
 
-  // 防爆破：同一来源每日尝试次数上限（来源 IP 以边缘写入的可信头为准）
   const src = (await sha256Hex(reqIp(request))).slice(0, 24)
   const tryLimit = Math.max(1, Number((await settingsOf(env)).licTryPerDay) || 30)
   const day = gateDay()
@@ -8905,7 +8596,6 @@ async function handleLicenseActivate(request, env) {
   }
 
   // 吊销只对「尚未激活」的码有效：已发出去的令牌是离线凭证，收不回来，
-  // 要连带失效只能封禁设备或轮换 CSH_LICENSE_SECRET。
   if (kv) {
     try {
       const codes = await admIndex(kv, ADM_CODE_INDEX_KEY)
@@ -8914,8 +8604,6 @@ async function handleLicenseActivate(request, env) {
     } catch {}
   }
 
-  // 一码多机上限：激活码本身是离线签名，服务端不建表就无法知道它被换过几次。
-  // 这里按「码 → 已绑定设备哈希集合」记一笔，同一台设备重装重复兑换不重复占额度。
   const S2 = await settingsOf(env)
   const maxDevices = Math.max(0, Number(S2.licCodeMaxDevices) || 0)
   if (kv && maxDevices > 0) {
@@ -8979,7 +8667,6 @@ async function handleLicenseActivate(request, env) {
   }, 200, request, env)
 }
 
-// ── 后台接口 ─────────────────────────────────────────────────────────
 
 function admLicenseSnapshot(env, S) {
   const s = S || {}
@@ -9039,7 +8726,6 @@ async function handleAdminLogin(request, env) {
       try {
         await kvSave(kv, failKey, { n, _exp: Date.now() + failWindowMs })
       } catch {}
-      // 后台登录连续失败是典型的爆破信号；第 3 次起计入风险分（30 秒节流）。
       if (n >= 3) await riskObserve(request, env, {}, { auth_brute: '/api/admin/login' }, true)
     }
     console.warn(`admin: login failed from ${reqIp(request)}`)
@@ -9181,7 +8867,6 @@ async function handleAdminDevices(request, env) {
   if (!kv) return admJson({ error: '状态存储不可用' }, 503)
 
   // 索引是后台上线后才维护的；老设备只留了 lic:d:<device> 记录，
-  // 首次打开设备页时扫一遍前缀补进索引（只跑一次，之后靠激活时增量写入）。
   const backfilled = await licBackfillDevices(kv)
 
   const devices = await admIndex(kv, ADM_DEV_INDEX_KEY)
@@ -9193,8 +8878,6 @@ async function handleAdminDevices(request, env) {
     if (it && it.k === 'd' && it.id) riskByDevice.set(String(it.id), it)
   }
 
-  // 在线状态：索引里的 at 是 6 小时粒度，只能说明「最近来过」，
-  // 「此刻在不在」要看在线表。两张表在这里才合流。
   const live = (await kvJson(kv, ONLINE_KEY).catch(() => null)) || {}
   const rows = devices.map((d) => {
     const code = String((d && d.d) || '')
@@ -9202,7 +8885,6 @@ async function handleAdminDevices(request, env) {
     const base = {
       ...d,
       // 索引里的 at 受 6 小时节流约束，只说明「什么时候刷过档案」；
-      // 在线表的时间戳才是真正的最近活动，两者取较大值才不会把「刚用过」显示成「3 小时前」
       at: Math.max(Number(d && d.at) || 0, seen),
       online: !!seen && now - seen <= ADM_ONLINE_WINDOW_MS,
       seen,
@@ -9311,7 +8993,6 @@ async function handleAdminRiskModel(request, env) {
       train = (await kvJson(kv, RISK_LEARN_KEY)) || null
       if (train) train = { at: train.at, n: train.n, seq: train.seq, mv: train.mv, auto: !!train.auto }
     } catch {}
-    // full=1 供观测台同步本地评分副本（约 70KB），元数据接口保持轻量。
     let raw = null
     if (full && model) {
       try {
@@ -9431,11 +9112,7 @@ async function handleAdminRiskExplain(request, env) {
   return admJson({ ok: true, ...riskMlExplain(model, event) })
 }
 
-// ---------------------------------------------------------------------------
-// 反馈标注与增量自学习
 // 样本分块存放在 KV 环形区（6 × 200），只保留最近 1200 条，避免无限增长。
-// 学习只在当前模型上做小步 SGD，并用锚点请求做守卫；失败不落盘，可随时回滚。
-// ---------------------------------------------------------------------------
 
 function riskFeedbackTokens(tokens) {
   const out = []
@@ -9484,7 +9161,6 @@ async function riskFeedbackAdd(kv, env, input) {
   const id = riskFnv(`${ip}|${method}|${path}|${label}`)
   const meta = await riskFeedbackMeta(kv)
   const chunks = await riskFeedbackChunks(kv)
-  // 同一 IP/方法/路径/标签只保留一份；自动标注不会因为重复命中而刷满容量。
   for (const items of chunks) {
     if (items.some((x) => x && x.id === id)) return { duplicate: true, id }
   }
@@ -9636,8 +9312,6 @@ async function riskLearnRun(kv, env, opts) {
   const learnCfg = riskAutoBanCfg(env, await settingsOf(env))
   const samples = list.items.slice(0, 600)
   const lr = Math.max(0.05, Math.min(2, Number(opts.lr) || 0.5))
-  // 全批量平均梯度：一次学习只推一步，方向是全部样本的平均方向。
-  // 相比逐条 SGD，公共 token（svc:site、m:GET）不会被最后几条样本带偏，锚点更稳。
   const grad = new Float32Array(model.dim)
   let gbias = 0
   let used = 0
@@ -9668,7 +9342,6 @@ async function riskLearnRun(kv, env, opts) {
       for (let i = 0; i < model.dim; i++) {
         if (!grad[i]) continue
         const d = Math.max(-0.15, Math.min(0.15, grad[i] * scale))
-        // 只做增量修正，不重设绝对上限：原模型权重可能有 ±30 以上的强特征，不能被压回 8。
         weights[i] = Math.max(-100, Math.min(100, weights[i] + d))
       }
       bias = Math.max(-100, Math.min(100, bias + Math.max(-0.05, Math.min(0.05, gbias * scale))))
@@ -9684,7 +9357,6 @@ async function riskLearnRun(kv, env, opts) {
   }
   const before = riskLearnEval(model, samples)
   const baseAnchors = riskLearnAnchorScores(model)
-  // 锚点用学习前后相对比较：学习不能把正常请求推高、也不能把典型攻击压低。
   // 若一步跨太大，依次减半重试（最多 4 档），仍不达标才拒绝，兼顾学习效果与安全。
   let chosen = null
   let last = null
@@ -9902,7 +9574,6 @@ async function handleAdminRiskFeedback(request, env) {
   const duplicate = !!rec.duplicate
   const ip = duplicate ? validIpText(body.ip) : rec.ip
 
-  // 即使样本重复也执行误报处置：同一 IP 再次被封后，管理员仍可一键解封并刷新信任。
   const cfg = riskAutoBanCfg(env, await settingsOf(env))
   let unbanned = false
   let trustUntil = 0
@@ -9981,7 +9652,6 @@ async function handleAdminDeviceEvents(request, env) {
   const touch = await kvJson(kv, LIC_DEVICE_KEY + device)
   const usage = (await kvJson(kv, 'lic:rep:' + device + ':' + gateDay())) || null
 
-  // 风险详情：设备维度 + 该设备最近来源 IP 的维度（两者独立累计，便于判断是否单机 vs 整段 IP）。
   const riskRec = await kvJson(kv, RISK_DEVICE_PREFIX + device)
   const risk = riskSummary(riskRec)
   let ipRisk = null
@@ -10002,14 +9672,7 @@ async function handleAdminDeviceEvents(request, env) {
   })
 }
 
-// ══════════════════════════════════════════════════════════════════════
-// 历史回溯：风险引擎上线前没有计分，用存量记录与观测台日志补一次基线。
-//
-//   1. source=state  扫描 csh-api 自己的设备事件（lic:ev:）与封禁记录（lic:ban:）；
-//   2. source=events 接收观测台从 Nginx 日志整理出的可疑请求（ip/ts/path/ua/status）；
-//   3. 每条证据只入账一次（哈希去重），历史分由计数重算，重复执行不叠加；
 //   4. 结果与实时分分开存放（hs/hat），展示时取两者较大值，避免重复计分。
-// ══════════════════════════════════════════════════════════════════════
 
 /** 历史回溯概览：已入账的历史证据与命中情况。 */
 async function riskBackfillStatus(kv) {
@@ -10074,9 +9737,6 @@ function riskHistEventOfDeviceEvent(device, e) {
   return null
 }
 
-// ── 服务器侧事件（SSH / OSS / 下载 / 镜像）──────────────────────────────
-// gh-dash 把两台服务器的日志按 (ip, 时间桶) 聚合成 {src, user, op, result, n, ...}，
-// 这里补上与实时请求同一套信号语义，再走历史证据入账（幂等、水位线、索引批量写）。
 const RISK_SERVER_SRC = new Set(['ssh', 'oss', 'download', 'mirror', 'site'])
 
 function riskServerEvent(raw, hint) {
@@ -10157,10 +9817,6 @@ function riskServerSignalsOfEvent(ev) {
   return out
 }
 
-/**
- * 同一批里同一 IP 的请求总量/失败量合成一条“桶事件”：ID 按事件时间所在小时
- * 固定，重放同一批不会重复计分；跨小时的持续洪峰则每小时各记一次。
- */
 function riskServerAggEvent(ip, src, events) {
   let total = 0
   let fail = 0
@@ -10377,8 +10033,6 @@ async function riskBackfillEvents(kv, body, dryRun) {
   let touched = 0
   let errors = 0
   const indexEntries = []
-  // 单批 IP 并行写（索引延后统一写），把一次请求的往返压到可接受的范围内；
-  // 单个 IP 失败不影响整批。
   const tasks = [...byIp.entries()]
   let next = 0
   const worker = async () => {
@@ -10443,7 +10097,6 @@ async function handleAdminRiskBackfill(request, env) {
     return admJson({ ok: true, ...(await riskBackfillStatus(kv)) })
   }
 
-  // 回溯循环是同步的，先把生效开关与模型装进缓存，后续每条事件即可复用。
   riskAutoBanCfg(env, await settingsOf(env))
   await riskMlModel().catch(() => {})
 
@@ -10464,7 +10117,6 @@ async function handleAdminRiskBackfill(request, env) {
       out = { reset: true, resetKept: cleared.kept }
     }
   }
-  // 只重置、不导入时直接返回，不必再要求 events。
   if (reset && source !== 'state' && !Array.isArray(body.events)) {
     return admJson({ ok: true, ...out, source, summary: await riskBackfillStatus(kv) })
   }
@@ -10474,10 +10126,6 @@ async function handleAdminRiskBackfill(request, env) {
   return admJson({ ...(r.data || {}), ...out }, r.status)
 }
 
-/**
- * 存量设备回填。扫描 lic:d: 前缀（Blob 存储支持 list；KV 绑定若不支持则跳过，
- * 不影响增量路径）。已在新索引里的设备以索引为准，不覆盖。
- */
 async function licBackfillDevices(kv) {
   if (!kv || typeof kv.list !== 'function') return false
   try {
@@ -10713,9 +10361,6 @@ async function handleAdminIpUnban(request, env) {
   return admJson({ ok: true, ip, removed: had, trustUntil })
 }
 
-// ── 分面统一处置 ──────────────────────────────────────────────────────
-// 所有服务面共用同一条动作线：窗口内证据累积到线、且有多类独立信号（或跨多路径）才动作。
-// 下载/OSS 的正常高频（含多线程分段下载）只累计低权重观测信号，永远达不到动作线。
 const RISK_REPORT_WINDOW_MS = 15 * 60 * 1000
 
 function riskServerPolicy(src, cfg) {
@@ -10732,11 +10377,9 @@ function riskServerHitCount(src, sig, n) {
   const has = (...keys) => keys.some((k) => sig && sig[k])
   if (src === 'ssh') return has('ssh_brute', 'ssh_invalid_user', 'ssh_root_attempt', 'ssh_sudo_fail') ? n : 0
   if (src === 'oss') return has('oss_auth_fail', 'oss_list_abuse', 'oss_delete') ? n : 0
-  // 多范围请求可能是下载器的分段策略，不计入硬命中，只按异常 Range 累计分数。
   if (src === 'download') return has('dl_sign_fail', 'dl_probe', 'dl_hotlink', 'scanner_ua', 'headless_ua') ? n : 0
   if (src === 'mirror') return has('mirror_path', 'mirror_repo_probe', 'scanner_ua', 'headless_ua') ? n : 0
   // 401/403 在授权过期、站点维护时也会成批出现，不能单独触发封禁；只保留明确攻击特征。
-  // 无头浏览器 UA 也可能来自正常自动化/巡检，同样只累计分数，由多类证据决定动作。
   if (src === 'site') return has('site_drop', 'probe_path', 'sensitive_query', 'scanner_ua', 'site_critical') ? n : 0
   return 0
 }
@@ -10747,7 +10390,6 @@ async function riskDeviceBanApply(kv, env, device, opts) {
   const known = await kvJson(kv, LIC_DEVICE_KEY + device)
   if (!known || !alive(known)) return null
   // 设备码不是密钥，任何人都能放进请求头。只有该设备确实在同一来源 IP 出现过，
-  // 才联动封禁；否则伪造别人的设备码就能让无辜设备被连坐。
   const ip = String((opts && opts.ip) || '').trim()
   if (ip) {
     const risk = await kvJson(kv, RISK_DEVICE_PREFIX + device)
@@ -10769,10 +10411,6 @@ async function riskDeviceBanApply(kv, env, device, opts) {
   return { until }
 }
 
-/**
- * POST /api/admin/crawler/verify { ip, engine, verified? }
- * 观测台用 DNS 正反查确认真实搜索引擎 IP 后回写；仅服务令牌可用。
- */
 async function handleAdminCrawlerVerify(request, env) {
   if (!admServiceOk(request, env)) return admJson({ error: '未登录' }, 401)
   let body
@@ -10788,11 +10426,6 @@ async function handleAdminCrawlerVerify(request, env) {
   return admJson({ ok: true, ip, engine, verified })
 }
 
-/**
- * GET  /api/admin/crawler/ranges —— 当前生效的官方 IP 段与来源（kv/bundled）
- * POST /api/admin/crawler/ranges { ranges: { googlebot: { v4: [...], v6: [...] }, ... } }
- * 运行时热更新，只写 KV，不触发 EdgeOne 代码构建/发布。
- */
 async function handleAdminCrawlerRanges(request, env) {
   if (!admServiceOk(request, env)) {
     const sess = await admSession(request, env)
@@ -10855,7 +10488,6 @@ async function handleAdminHoneypotHit(request, env) {
     if (!rec) { skipped++; continue }
     accepted++
     maxUntil = Math.max(maxUntil, Number(rec.until) || 0)
-    // 信誉分与网段窗口：蜜罐命中按次数加权（单批封顶 40）。
     const w = Math.min(40, RISK_REP_WEIGHTS.hp * Math.max(1, Number(raw && raw.hits) || 1))
     await riskRepAdd(kv, ip, w, 'hp').catch(() => {})
     if (raw && raw.decoy) await riskRepAdd(kv, ip, RISK_REP_WEIGHTS.decoy, 'decoy').catch(() => {})
@@ -10868,11 +10500,6 @@ async function handleAdminHoneypotHit(request, env) {
   })
 }
 
-/**
- * POST /api/admin/risk/report { source:'ssh'|'oss'|'download'|'mirror'|'site', events:[...] }
- * 观测台的近实时上报入口：事件先入历史风险，再按统一动作线决定“标记/建议限流/封禁”。
- * 只对“本次新入账”的事件做动作判定，重复上报不会不断升级封禁时长。
- */
 async function handleAdminRiskReport(request, env) {
   if (!admServiceOk(request, env)) {
     const sess = await admSession(request, env)
@@ -10941,7 +10568,6 @@ async function handleAdminRiskReport(request, env) {
           if (ev.ts < now - windowMs) continue
           const sig = ev._signals || {}
           if (source === 'site' && sig.site_critical) criticalPaths.add(String(ev.path || ''))
-          // 下载面的 206/304 是多线程分片/缓存命中，完全不计入动作判定。
           if (source === 'download' && (ev.status === 206 || ev.status === 304)) {
             newest = Math.max(newest, ev.ts)
             continue
@@ -10965,20 +10591,15 @@ async function handleAdminRiskReport(request, env) {
           if (sig.ssh_accepted) accepted = true
           newest = Math.max(newest, ev.ts)
         }
-        // 历史证据同样计入证据类数：跨批次累计的攻击也应能到线。
         for (const name of Object.keys((r.rec && r.rec.hb) || {})) {
           if (RISK_STRONG_SIGNALS.has(name)) strong.add(name)
         }
         if (!fresh.length) continue
-        // 信誉分按本批命中数加权（封顶 30）；连坐只统计预黑 IP 的业务访问，不在这里观察。
         const repW = Math.min(30, (source === 'ssh' ? 6 : 3) * Math.max(1, hits))
         await riskRepAdd(kv, ip, repW, source).catch(() => {})
         const conf = riskCombinedFresh(r.rec || prev, now)
         const decision = riskDecisionOf(conf, strong.size, paths.size, cfg)
-        // 登录成功也可：先有失败、后成功，说明可能已被爆破成功。
         const invalidHit = source === 'ssh' && invalidHits >= cfg.sshInvalidHits
-        // 凭据路径按窗口跨批次累计；扫描器每条路径常被拆成多批上报，
-        // 只看单批会漏掉，最后退化成等普通 hits 阈值。
         let criticalCount = criticalPaths.size
         if (source === 'site' && criticalPaths.size) {
           const merged = await riskCriticalPathsMerge(kv, key, criticalPaths, now)
@@ -11079,38 +10700,19 @@ async function kvListKeys(kv, prefix) {
   return []
 }
 
-/**
- * GET /api/ping —— 客户端在线心跳。
- *
- * 真正的在线登记在请求入口的 licTouchDevice 里完成（凡带设备码的接口请求都会记一笔），
- * 这里只回一个时间戳，不读写存储：整间机房的客户端会同时心跳，这个端点不能有额外成本。
- */
 function handlePing(request, env) {
   const device = deviceIdOf(request)
   return json({ ok: true, ts: Date.now(), identified: device ? 1 : 0 }, 200, request, env)
 }
 
-/**
- * 在线窗口。客户端心跳 60 秒一次（见客户端 PresenceService），
- * 落盘本身也按 ONLINE_TOUCH_MS 节流，取 300 秒容纳连续丢包与写冲突。
- */
 const ADM_ONLINE_WINDOW_MS = 300 * 1000
 
-/**
- * 在线设备 = 在线表里仍在窗口内的设备，按配对码补充教室信息。
- *
- * 两个来源合并：
- *   · dev:live —— 所有带设备码的接口请求都会写，是「在线」的主口径；
- *   · gate:ann:d:<code> —— 教室喊话的注册表，只提供配对码与机器名，
- *     没开喊话的设备不在里面，但它在 dev:live 里，照样算在线。
- */
 async function admOnlineDevices(kv) {
   const now = Date.now()
   const pairs = (await kvListKeys(kv, 'gate:ann:d:'))
     .map((key) => ({ key, pair: key.slice('gate:ann:d:'.length) }))
     .filter((it) => /^\d{6}$/.test(it.pair))
 
-  // 多间教室各自一个配对码：逐个 await 会把延迟叠成「配对码数 × 单次往返」，并行读
   const [liveRaw, regs] = await Promise.all([
     kvJson(kv, ONLINE_KEY).catch(() => null),
     Promise.all(pairs.map((it) => kvJson(kv, it.key).catch(() => null))),
@@ -11133,8 +10735,6 @@ async function admOnlineDevices(kv) {
 
   const live = liveRaw && typeof liveRaw === 'object' ? liveRaw : {}
   const out = []
-  // 两个来源要取并集：喊话心跳走查询参数（不是请求头），不会进在线表；
-  // 只按在线表遍历会把「开了喊话但没打过其它接口」的设备漏掉。
   for (const dev of new Set([...Object.keys(live), ...meta.keys()])) {
     const tsLive = Number(live[dev]) || 0
     const m = meta.get(dev)
@@ -11145,7 +10745,6 @@ async function admOnlineDevices(kv) {
       pair: (m && m.pair) || '',
       name: (m && m.name) || '',
       ts,
-      // announce = 开了教室喊话，能收消息；heartbeat = 只上报在线，收不到喊话
       via: m && m.pair ? 'announce' : 'heartbeat',
     })
   }
@@ -11201,7 +10800,6 @@ async function handleAdminShout(request, env) {
   const pickedAll = wanted ? online.filter((d) => wanted.has(d.d)) : online
   if (pickedAll.length === 0) return admJson({ error: '选中的设备已离线', online: online.length }, 409)
 
-  // 没开教室喊话的设备只上报在线，收不到消息：单独计数并回报，不要静默丢弃
   const picked = pickedAll.filter((d) => d.pair)
   const unreachable = pickedAll.length - picked.length
   if (picked.length === 0) {
@@ -11215,7 +10813,6 @@ async function handleAdminShout(request, env) {
     )
   }
 
-  // 同一配对码下的一条消息可带多个目标；按配对码分组合并投递
   const groups = new Map()
   for (const dev of picked) {
     if (!groups.has(dev.pair)) groups.set(dev.pair, [])
@@ -11246,7 +10843,6 @@ console.log(`admin: ${(sess && sess.user) || 'service'} shout ${id} delivered=${
   return admJson({ ok: true, id, delivered, pairs: groups.size, failed, unreachable })
 }
 
-// ── 参数设置与操作日志 ──────────────────────────────────────────────
 
 const ADM_AUDIT_KEY = 'cfg:audit'
 const ADM_AUDIT_MAX = 300
@@ -11405,7 +11001,6 @@ async function workerFetch(request, env, ctx) {
 
     let isClientApi = url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/admin/')
 
-    // 搜索引擎蜘蛛（官方 IP 段 / DNS 已验证）不参与限流、模型评分与自动封禁。
     if (isClientApi) {
       try {
         const ua = request.headers.get('user-agent') || ''
@@ -11416,14 +11011,10 @@ async function workerFetch(request, env, ctx) {
       } catch {}
     }
 
-    // 凡带设备码的客户端请求都登记一笔（激活接口自己会记，这里跳过）；异步写，不阻塞响应
     if (isClientApi) {
       ctx.waitUntil(licTouchDevice(env, request).catch(() => {}))
     }
 
-    // 请求特征与模型推理都在请求路径内同步完成（模型按 60 秒缓存，缺失时自动退回纯规则）；
-    // 这样高置信攻击可以在本次请求就拒绝，而不是等响应后的异步分析。
-    // 风险配置读一次（KV 参数 15 秒缓存），后续闸门复用同一份生效值。
     const preRisk = isClientApi ? riskSignalsOf(request, url) : {}
     const riskInfo = {}
     const riskCfg = isClientApi ? riskAutoBanCfg(env, await settingsOf(env)) : null
@@ -11471,7 +11062,6 @@ async function workerFetch(request, env, ctx) {
     const liveSignals = { ...preRisk, ...mlSignals }
     if (mlRepeat) liveSignals.ml_repeat = `${mlRepeat.n} 次/${mlRepeat.paths} 路径`
 
-    // 记录风险：普通 200 请求只写规则信号；模型证据在“已有规则/已被拒绝/高置信”时才入库，
     // 避免正常 API 请求仅因模型波动而持续产生记录。
     const recordRisk = () => {
       if (!isClientApi) return
@@ -11484,14 +11074,12 @@ async function workerFetch(request, env, ctx) {
       })())
     }
 
-    // 设备信誉先于许可判定：封禁/超限统一回 429（许可闸门对被封禁设备回 403）。
     const rep = await deviceGuard(request, env, riskInfo)
     if (rep) {
       recordRisk()
       return rep
     }
 
-    // IP 临时封禁（含模型自动封禁与 SSH 上报封禁）：命中即拒绝，不再进入业务路由。
     const ipBlocked = await riskIpGuard(request, env, riskInfo, liveSignals, url, riskCfg)
     if (ipBlocked) {
       recordRisk()
@@ -11523,7 +11111,6 @@ async function workerFetch(request, env, ctx) {
       } catch {}
     }
 
-    // 预黑连坐：同网段多个预黑 IP 访问业务 → 封该网段（非模型处置，不进模型页）。
     if (hpRec && riskCfg && riskCfg.netOn) {
       try {
         const kv2 = await gateKv()
@@ -11541,8 +11128,6 @@ async function workerFetch(request, env, ctx) {
       } catch {}
     }
 
-    // 模型高置信 + 规则佐证（或短时多路径重复）→ 立即封禁并拒绝本次请求。
-    // 预黑 IP 只走“无 UA 访问主站”这条规则；模型不对蜜罐来源的 IP 直接下封禁。
     const verdict = hpRec ? null : riskLiveVerdict(env, request, url, mlModel, mlScore, liveSignals, mlRepeat, riskCfg)
     if (verdict) {
       try {
@@ -11557,12 +11142,10 @@ async function workerFetch(request, env, ctx) {
         })
         if (ban && !ban.skipped) {
           riskInfo.ip_banned = `${ban.reason}:${Number(ban.until) || 0}`
-          // 已登记设备随 IP 一起封禁；设备闸门在许可判定前生效，无法换 IP 绕过。
           if (riskCfg.deviceLink) {
             const dev = deviceIdOf(request)
             if (dev) await riskDeviceBanApply(kv, env, dev, { ip: verdict.ip, until: ban.until, reason: `linked:${verdict.reason}` }).catch(() => {})
           }
-          // 高置信自动封禁同时作为正样本入反馈集，供后续自学习使用（去重，不会刷容量）。
           if (mlTokens.length) {
             ctx.waitUntil(riskFeedbackAdd(kv, env, {
               ip: verdict.ip,
@@ -11611,7 +11194,6 @@ async function workerFetch(request, env, ctx) {
 async function routeRequest(request, env, ctx) {
     const url = new URL(request.url)
 
-    // 管理后台：登录态走 Cookie，与其它接口的 CORS/许可闸门互不影响
     if (url.pathname.startsWith('/api/admin/')) {
       if (url.pathname === '/api/admin/login' && request.method === 'POST') return handleAdminLogin(request, env)
       if (url.pathname === '/api/admin/logout' && request.method === 'POST') return handleAdminLogout(request, env)
@@ -11759,10 +11341,6 @@ async function routeRequest(request, env, ctx) {
     return json({ error: 'Not Found' }, 404, request, env)
 }
 
-/**
- * 状态页每 30 秒轮询一次，而其中「列举整个桶」与「GitHub 速率探测」都是外网开销。
- * 这两项结果在分钟级内不会变，缓存 45 秒即可把轮询成本摊薄一半以上。
- */
 const STATUS_PROBE_MS = 45 * 1000
 let statusProbeCache = null
 
@@ -11903,10 +11481,7 @@ const ENV_DEFAULTS = {
   SUBMIT_REQUIRE_SOURCE: 'true',
   SUBMIT_MAX_PER_DAY: '6',
   SUBMIT_MAX_PENDING: '3',
-  // 正版校验：默认处于观察期（只记日志不拦），确认官方客户端都带构建签名后再改 true
   CSH_LIC_ENFORCE: 'false',
-  // 定时开闸：首批带签名的桌面版发布于 2026-11-02，给 30 天缓冲，到点自动开始拦截。
-  // 要提前或延后，在控制台覆盖这个变量即可；想彻底关掉就把它设成空字符串。
   CSH_LIC_ENFORCE_AT: '2026-12-02T00:00:00Z',
   CSH_LICENSE_DAYS: '365',
   CSH_OFFICIAL_TOKEN_DAYS: '30',
@@ -11960,7 +11535,6 @@ export async function onRequest(context) {
   const reqLog = String(env.CSH_EDGE_REQLOG ?? '1') !== '0'
   try {
     const res = await workerFetch(req, env, ctx)
-    // /api/* 与所有 4xx/5xx 全量记录，静态资源正常请求按 1/10 抽样
     const sample = rid ? rid.charCodeAt(rid.length - 1) % 10 === 0 : true
     if (reqLog && (url0.pathname.startsWith('/api/') || res.status >= 400 || sample)) {
       const lvl = res.status >= 500 ? 'error' : res.status >= 400 ? 'warn' : 'info'
@@ -11980,5 +11554,4 @@ export async function onRequest(context) {
   }
 }
 
-// 纯函数供独立 Node 回归测试使用，不改变线上仅 onRequest 的调用方式。
 export { collectOssKeys, gcMinutesForKey, normalizePreviewUrl, normalizePreviews, ossKeyOfUrl, previewHeadCheck, previewKeyOk, previewDimensionsOf, previewDimensionsOk }

@@ -1,7 +1,3 @@
-// ClassSoftwareHub 管理后台（/admin）
-//
-// 页面本身是静态 HTML，只负责渲染；登录态、签发、封禁全部在 /api/admin/*。
-// 会话 Cookie 由服务端下发（HttpOnly + Secure + SameSite=Strict），前端不接触令牌。
 const ADMIN_HTML = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -587,7 +583,6 @@ function renderDevices() {
     }
     tr.appendChild(tdTime);
 
-    // 在线 = 最近 5 分钟内有任意接口请求（见服务端 ONLINE_KEY），与是否开启教室喊话无关
     var tdOnline = el('td', 'nowrap');
     if (d.online) {
       tdOnline.appendChild(el('span', 'badge b-ok', '在线'));
