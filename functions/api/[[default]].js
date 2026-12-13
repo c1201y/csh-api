@@ -5841,22 +5841,33 @@ function riskAutoBanCfg(env, S) {
     www: modeOf('riskWwwMode'),
   }
   const surfaceKeys = {
-    ssh: ['sshOn', 'sshHits'],
-    oss: ['ossOn', 'ossHits'],
-    download: ['dlOn', 'dlHits'],
-    mirror: ['mirrorOn', 'mirrorHits'],
-    site: ['siteOn', 'siteHits'],
-    web: ['webOn', 'webHits'],
-    www: ['wwwOn', 'wwwHits'],
+    ssh: ['sshOn', 'sshHits', 'sshMin'],
+    oss: ['ossOn', 'ossHits', 'ossBanMin'],
+    download: ['dlOn', 'dlHits', 'dlBanMin'],
+    mirror: ['mirrorOn', 'mirrorHits', 'mirrorBanMin'],
+    site: ['siteOn', 'siteHits', 'siteBanMin'],
+    web: ['webOn', 'webHits', 'webBanMin'],
+    www: ['wwwOn', 'wwwHits', 'wwwBanMin'],
   }
-  for (const [src, [onKey, hitsKey]] of Object.entries(surfaceKeys)) {
+  cfg.surfaceTuned = {}
+  for (const [src, [onKey, hitsKey, minKey]] of Object.entries(surfaceKeys)) {
     const m = cfg.surfaceModes[src]
-    if (m === 'record') cfg[onKey] = false
-    else {
-      cfg[onKey] = true
-      if (m === 'high') cfg[hitsKey] = Math.max(2, Math.round(Number(cfg[hitsKey]) * 0.7))
+    if (m === 'record') { cfg[onKey] = false; continue }
+    cfg[onKey] = true
+    if (m !== 'high') continue
+    cfg[hitsKey] = Math.max(2, Math.round(Number(cfg[hitsKey]) * 0.6))
+    cfg[minKey] = Math.min(1440, Math.round(Number(cfg[minKey]) * 1.5))
+    cfg.surfaceTuned[src] = {
+      actionLine: Math.min(cfg.actionLine, 50),
+      throttleLine: Math.min(cfg.throttleLine, 50),
+      minEvidence: Math.max(1, cfg.minEvidence - 1),
     }
   }
+  if (cfg.surfaceModes.ssh === 'high') {
+    cfg.sshInvalidHits = Math.max(1, Math.round(Number(cfg.sshInvalidHits) * 0.6))
+    cfg.sshMin = Math.min(1440, Math.round(Number(cfg.sshMin) * 1.5))
+  }
+  if (['site', 'web', 'www'].some((k) => cfg.surfaceModes[k] === 'high')) cfg.siteCriticalHits = 1
   riskMlRuntimeOn = !!cfg.mlOn
   return cfg
 }
@@ -10719,7 +10730,8 @@ async function handleAdminRiskReport(request, env) {
         const repW = Math.min(30, (source === 'ssh' ? 6 : 3) * Math.max(1, hits))
         await riskRepAdd(kv, ip, repW, source).catch(() => {})
         const conf = riskCombinedFresh(r.rec || prev, now)
-        const decision = riskDecisionOf(conf, strong.size, paths.size, cfg)
+        const tuned = cfg.surfaceTuned && cfg.surfaceTuned[source]
+        const decision = riskDecisionOf(conf, strong.size, paths.size, tuned ? { ...cfg, ...tuned } : cfg)
         const invalidHit = source === 'ssh' && invalidHits >= cfg.sshInvalidHits
         let criticalCount = criticalPaths.size
         if (siteLike && criticalPaths.size) {
