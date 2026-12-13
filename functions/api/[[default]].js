@@ -8262,6 +8262,7 @@ async function riskIpGuard(request, env, info, signals, url, cfg) {
 }
 
 function riskIpBanResponse(rec, request, env) {
+  if (admServiceOk(request, env)) return null
   const until = Number(rec && rec.until) || 0
   const when = until > 0 ? new Date(until).toLocaleString('zh-CN') : ''
   const resp = json(
