@@ -1590,6 +1590,16 @@ const SETTING_FIELDS = [
     hint: '官网扫描/探测在统计窗口内达到该次数即封禁。',
   },
   {
+    key: 'riskMode',
+    group: 'risk',
+    label: '防护模式',
+    type: 'num',
+    min: 0,
+    max: 2,
+    def: () => 1,
+    hint: '0 = 仅记录（只打分不自动封禁）；1 = 正常接管；2 = 高敏（阈值收紧，仍保留白名单与爬虫放行）。',
+  },
+  {
     key: 'riskDeviceLink',
     group: 'risk',
     label: '封禁联动设备码',
@@ -5776,6 +5786,17 @@ function riskAutoBanCfg(env, S) {
   cfg.mirrorOn = pick('riskMirrorBan', riskEnvFlag(env, 'CSH_RISK_MIRROR_BAN', true)) !== false
   cfg.siteOn = pick('riskSiteBan', riskEnvFlag(env, 'CSH_RISK_SITE_BAN', true)) !== false
   cfg.deviceLink = pick('riskDeviceLink', riskEnvFlag(env, 'CSH_RISK_DEVICE_LINK', true)) !== false
+  const modeNum = Number(pick('riskMode', 1))
+  cfg.mode = modeNum === 0 ? 'record' : modeNum === 2 ? 'high' : 'normal'
+  if (cfg.mode === 'record') cfg.on = false
+  if (cfg.mode === 'high') {
+    cfg.mlAct = Math.min(cfg.mlAct, 0.72)
+    cfg.actionLine = Math.min(cfg.actionLine, 55)
+    cfg.minEvidence = Math.max(1, cfg.minEvidence - 1)
+    for (const k of ['ossHits', 'dlHits', 'mirrorHits', 'siteHits', 'webHits', 'wwwHits']) {
+      if (Number.isFinite(cfg[k])) cfg[k] = Math.max(2, Math.round(cfg[k] * 0.7))
+    }
+  }
   cfg.ossHits = clamp(pick('riskOssHits', riskEnvNum(env, 'CSH_RISK_OSS_HITS', 4, 2, 500)), 2, 500, 4)
   cfg.dlHits = clamp(pick('riskDlHits', riskEnvNum(env, 'CSH_RISK_DL_HITS', 8, 2, 500)), 2, 500, 8)
   cfg.mirrorHits = clamp(pick('riskMirrorHits', riskEnvNum(env, 'CSH_RISK_MIRROR_HITS', 6, 2, 500)), 2, 500, 6)
@@ -10359,7 +10380,7 @@ async function handleAdminIpBans(request, env) {
         allow: c.allow.length, minHits: c.minHits, minPaths: c.minPaths,
         trustHours: c.trustHours, learnOn: c.learnOn, learnMin: c.learnMin,
         markLine: c.markLine, throttleLine: c.throttleLine, actionLine: c.actionLine,
-        minEvidence: c.minEvidence, deviceLink: c.deviceLink,
+        minEvidence: c.minEvidence, deviceLink: c.deviceLink, mode: c.mode,
         surfaces: {
           ssh: { on: c.sshOn, hits: c.sshHits, min: c.sshMin },
           oss: { on: c.ossOn, hits: c.ossHits, min: c.ossBanMin },
