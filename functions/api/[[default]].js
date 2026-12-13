@@ -10705,6 +10705,75 @@ function handlePing(request, env) {
   return json({ ok: true, ts: Date.now(), identified: device ? 1 : 0 }, 200, request, env)
 }
 
+/**
+ * GET /api/gh-img?u= —— 官网更新日志图片代理。
+ * 仅放行 GitHub 图片/发布附件主机，限制端口与凭据，完整读入后按 CDN 缓存返回。
+ */
+const GH_IMG_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'user-images.githubusercontent.com',
+  'private-user-images.githubusercontent.com',
+  'raw.githubusercontent.com',
+  'camo.githubusercontent.com',
+])
+const ghImgHits = new Map()
+
+function ghImgAllowed(u) {
+  if (u.protocol !== 'https:' || u.username || u.password) return false
+  if (u.port && u.port !== '443') return false
+  if (!GH_IMG_HOSTS.has(u.hostname.toLowerCase())) return false
+  if (u.hostname.toLowerCase() !== 'github.com') return true
+  const p = u.pathname
+  return p.includes('/releases/download/') || p.includes('/user-attachments/') || p.includes('/assets/') || /^\/[A-Za-z0-9-]+\.png$/.test(p)
+}
+
+function ghImgRateOk(ip) {
+  const now = Date.now()
+  const bucket = Math.floor(now / 60000)
+  const rec = ghImgHits.get(ip)
+  if (!rec || rec.bucket !== bucket) { ghImgHits.set(ip, { bucket, n: 1 }); return true }
+  rec.n += 1
+  return rec.n <= 120
+}
+
+async function handleGhImage(request, env, url) {
+  let target
+  try { target = new URL(String(url.searchParams.get('u') || '')) } catch { return json({ error: 'bad url' }, 400, request, env) }
+  if (!ghImgAllowed(target)) return json({ error: 'url not allowed' }, 400, request, env)
+  const ip = String(request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || 'unknown')
+  if (!ghImgRateOk(ip)) return json({ error: 'rate limited' }, 429, request, env)
+  let up
+  try {
+    up = await fetch(target.toString(), {
+      redirect: 'follow',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CSH-Site/1.0)', Accept: 'image/*,*/*;q=0.8' },
+    })
+  } catch { return json({ error: 'upstream fetch failed' }, 502, request, env) }
+  let finalUrl
+  try { finalUrl = new URL(up.url) } catch { return json({ error: 'bad upstream url' }, 502, request, env) }
+  if (!GH_IMG_HOSTS.has(finalUrl.hostname.toLowerCase())) return json({ error: 'redirect not allowed' }, 502, request, env)
+  const type = String(up.headers.get('content-type') || '').toLowerCase()
+  const ext = (target.pathname.match(/\.(png|jpe?g|webp|gif|avif|bmp)$/i) || [])[1]
+  const outType = type.startsWith('image/') ? type : ext ? (ext.toLowerCase() === 'jpg' ? 'image/jpeg' : 'image/' + ext.toLowerCase()) : ''
+  if (!up.ok || !outType) return json({ error: 'not an image' }, 502, request, env)
+  if (Number(up.headers.get('content-length') || 0) > 20 * 1024 * 1024) return json({ error: 'too large' }, 413, request, env)
+  const buf = await up.arrayBuffer()
+  if (buf.byteLength > 20 * 1024 * 1024) return json({ error: 'too large' }, 413, request, env)
+  return new Response(buf, {
+    status: 200,
+    headers: {
+      'Content-Type': outType,
+      'Content-Length': String(buf.byteLength),
+      'Cache-Control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400',
+      'Access-Control-Allow-Origin': '*',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Robots-Tag': 'noindex',
+    },
+  })
+}
+
 const ADM_ONLINE_WINDOW_MS = 300 * 1000
 
 async function admOnlineDevices(kv) {
@@ -11269,6 +11338,9 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === LIC_ACTIVATE_PATH && request.method === 'POST') return handleLicenseActivate(request, env)
     if (url.pathname === '/api/ping' && (request.method === 'GET' || request.method === 'POST')) {
       return handlePing(request, env)
+    }
+    if (url.pathname === '/api/gh-img' && request.method === 'GET') {
+      return handleGhImage(request, env, url)
     }
     if (url.pathname === '/api/submit' && request.method === 'POST') {
       return handleSubmit(request, env)
