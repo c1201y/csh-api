@@ -1607,6 +1607,10 @@ const SETTING_FIELDS = [
   { key: 'riskSiteMode', group: 'risk', label: '全站面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
   { key: 'riskWebMode', group: 'risk', label: '主站面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
   { key: 'riskWwwMode', group: 'risk', label: '官网面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
+  { key: 'riskCoordBan', group: 'risk', label: '协同探测联动封禁', type: 'bool', def: (env) => riskEnvFlag(env, 'CSH_RISK_COORD_BAN', true), hint: '多个来源在 20 分钟内使用高度相似的探测路径与 UA 时，整组拒绝。' },
+  { key: 'riskCoordIps', group: 'risk', label: '协同封禁最少来源数', type: 'num', min: 3, max: 10, unit: '个', def: (env) => riskEnvNum(env, 'CSH_RISK_COORD_IPS', 3, 3, 10), hint: '至少这么多不同 IP 共享同一组探测路径才触发。' },
+  { key: 'riskCoordPaths', group: 'risk', label: '协同封禁最少路径数', type: 'num', min: 3, max: 12, unit: '个', def: (env) => riskEnvNum(env, 'CSH_RISK_COORD_PATHS', 4, 3, 12), hint: '同一组探测路径至少包含这么多条敏感路径。' },
+  { key: 'riskCoordMin', group: 'risk', label: '协同封禁时长', type: 'num', min: 5, max: 1440, unit: '分钟', def: (env) => riskEnvNum(env, 'CSH_RISK_COORD_MIN', 60, 5, 1440), hint: '命中协同探测时每个来源的基础封禁时长。' },
   {
     key: 'riskDeviceLink',
     group: 'risk',
@@ -5794,6 +5798,10 @@ function riskAutoBanCfg(env, S) {
   cfg.mirrorOn = pick('riskMirrorBan', riskEnvFlag(env, 'CSH_RISK_MIRROR_BAN', true)) !== false
   cfg.siteOn = pick('riskSiteBan', riskEnvFlag(env, 'CSH_RISK_SITE_BAN', true)) !== false
   cfg.deviceLink = pick('riskDeviceLink', riskEnvFlag(env, 'CSH_RISK_DEVICE_LINK', true)) !== false
+  cfg.coordOn = pick('riskCoordBan', riskEnvFlag(env, 'CSH_RISK_COORD_BAN', true)) !== false
+  cfg.coordIps = clamp(pick('riskCoordIps', riskEnvNum(env, 'CSH_RISK_COORD_IPS', 3, 3, 10)), 3, 10, 3)
+  cfg.coordPaths = clamp(pick('riskCoordPaths', riskEnvNum(env, 'CSH_RISK_COORD_PATHS', 4, 3, 12)), 3, 12, 4)
+  cfg.coordMin = clamp(pick('riskCoordMin', riskEnvNum(env, 'CSH_RISK_COORD_MIN', 60, 5, 1440)), 5, 1440, 60)
   const modeNum = Number(pick('riskMode', 1))
   cfg.mode = modeNum === 0 ? 'record' : modeNum === 2 ? 'high' : 'normal'
   if (cfg.mode === 'record') cfg.on = false
@@ -10695,11 +10703,13 @@ async function handleAdminRiskReport(request, env) {
         const devices = new Set()
         const downloadTargets = new Set()
         const criticalPaths = new Set()
+        const probePaths = new Set()
         for (const ev of fresh) {
           if (ev.device) devices.add(ev.device)
           if (ev.ts < now - windowMs) continue
           const sig = ev._signals || {}
           if (siteLike && sig.site_critical) criticalPaths.add(String(ev.path || ''))
+          if (sig.scanner_ua || sig.headless_ua || sig.probe_path || sig.sensitive_query || sig.dl_probe || sig.mirror_path || sig.mirror_repo_probe || sig.oss_list || sig.site_drop) probePaths.add(String(ev.path || ''))
           if (source === 'download' && (ev.status === 206 || ev.status === 304)) {
             newest = Math.max(newest, ev.ts)
             continue
@@ -10737,6 +10747,36 @@ async function handleAdminRiskReport(request, env) {
         if (siteLike && criticalPaths.size) {
           const merged = await riskCriticalPathsMerge(kv, key, criticalPaths, now)
           criticalCount = Object.keys(merged).length
+        }
+        if (cfg.coordOn && probePaths.size >= 2) {
+          try {
+            let uaFam = ''
+            for (const ev of fresh) {
+              const ua = String(ev.ua || '').trim()
+              if (ua) { uaFam = ua.replace(/[\d._-]+/g, '').toLowerCase().slice(0, 48); break }
+            }
+            if (uaFam) {
+              const fp = crypto.createHash('sha1').update([...probePaths].sort().join('|') + '#' + uaFam).digest('hex').slice(0, 24)
+              const ck = 'risk:coord:' + fp
+              const prevC = await kvJson(kv, ck).catch(() => null)
+              const ips = (prevC && prevC.ips && typeof prevC.ips === 'object') ? { ...prevC.ips } : {}
+              const nowC = Date.now()
+              for (const [k, v] of Object.entries(ips)) if (nowC - Number(v) > 20 * 60000) delete ips[k]
+              ips[banIp(ip)] = nowC
+              const ipN = Object.keys(ips).length
+              const pathsC = [...new Set([...(prevC && prevC.paths ? prevC.paths : []), ...probePaths])].slice(0, 20)
+              if (ipN >= cfg.coordIps && pathsC.length >= cfg.coordPaths) {
+                for (const target of Object.keys(ips)) {
+                  if (riskIpAllowlisted(env, target, cfg.allow)) continue
+                  await riskIpBanApply(kv, env, target, { reason: 'coord:' + pathsC.length + '路径/' + ipN + 'IP', score: 85, signals: ['coord_probe'], src: 'coord', by: 'coord-report', fixedMin: cfg.coordMin, cfg })
+                }
+                try { await kv.delete(ck) } catch {}
+                actions.push({ ip, until: nowC + cfg.coordMin * 60000, reason: 'coord:' + pathsC.length + '路径/' + ipN + 'IP', failN: 0, conf: 85, tier: 'ban', accepted: false, at: nowC, coord: true })
+              } else {
+                await kvSave(kv, ck, { ips, paths: pathsC, at: (prevC && prevC.at) || nowC, last: nowC, _exp: nowC + 21 * 60000 }).catch(() => {})
+              }
+            }
+          } catch {}
         }
         const criticalHit = siteLike && criticalCount >= cfg.siteCriticalHits
         const hardHit = hits >= policy.hits || invalidHit || criticalHit || (source === 'ssh' && accepted && hits >= 2)
