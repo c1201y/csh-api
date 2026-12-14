@@ -1607,6 +1607,10 @@ const SETTING_FIELDS = [
   { key: 'riskSiteMode', group: 'risk', label: '全站面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
   { key: 'riskWebMode', group: 'risk', label: '主站面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
   { key: 'riskWwwMode', group: 'risk', label: '官网面模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏' },
+  { key: 'riskGeneralMode', group: 'risk', label: '通用端口模式', type: 'num', min: 0, max: 2, def: () => 1, hint: '0 仅记录 / 1 正常接管 / 2 高敏；覆盖 RDP、FRP、AstrBot 等非 SSH/下载的通用对外端口。' },
+  { key: 'riskGeneralBan', group: 'risk', label: '通用端口联动封禁', type: 'bool', def: (e) => riskEnvFlag(e, 'CSH_RISK_GENERAL_BAN', true), hint: '通用端口的扫描/爆破证据达到阈值时封禁来源 IP。' },
+  { key: 'riskGeneralHits', group: 'risk', label: '通用端口命中阈值', type: 'num', min: 2, max: 500, unit: '次', def: (e) => riskEnvNum(e, 'CSH_RISK_GENERAL_HITS', 8, 2, 500), hint: '统计窗口内该来源在通用端口的探测/失败次数达到该值即封禁。' },
+  { key: 'riskGeneralBanMin', group: 'risk', label: '通用端口封禁时长', type: 'num', min: 1, max: 1440, unit: '分钟', def: (e) => riskEnvNum(e, 'CSH_RISK_GENERAL_MIN', 60, 1, 1440), hint: '通用端口封禁的基础时长。' },
   { key: 'riskCoordBan', group: 'risk', label: '协同探测联动封禁', type: 'bool', def: (env) => riskEnvFlag(env, 'CSH_RISK_COORD_BAN', true), hint: '多个来源在 20 分钟内使用高度相似的探测路径与 UA 时，整组拒绝。' },
   { key: 'riskCoordIps', group: 'risk', label: '协同封禁最少来源数', type: 'num', min: 3, max: 10, unit: '个', def: (env) => riskEnvNum(env, 'CSH_RISK_COORD_IPS', 3, 3, 10), hint: '至少这么多不同 IP 共享同一组探测路径才触发。' },
   { key: 'riskCoordPaths', group: 'risk', label: '协同封禁最少路径数', type: 'num', min: 3, max: 12, unit: '个', def: (env) => riskEnvNum(env, 'CSH_RISK_COORD_PATHS', 4, 3, 12), hint: '同一组探测路径至少包含这么多条敏感路径。' },
@@ -5875,6 +5879,18 @@ function riskAutoBanCfg(env, S) {
     cfg.sshInvalidHits = Math.max(1, Math.round(Number(cfg.sshInvalidHits) * 0.6))
   }
   if (['site', 'web', 'www'].some((k) => cfg.surfaceModes[k] === 'high')) cfg.siteCriticalHits = 1
+  cfg.generalOn = pick('riskGeneralBan', riskEnvFlag(env, 'CSH_RISK_GENERAL_BAN', true)) !== false
+  cfg.generalHits = clamp(pick('riskGeneralHits', riskEnvNum(env, 'CSH_RISK_GENERAL_HITS', 8, 2, 500)), 2, 500, 8)
+  cfg.generalBanMin = clamp(pick('riskGeneralBanMin', riskEnvNum(env, 'CSH_RISK_GENERAL_MIN', 60, 1, 1440)), 1, 1440, 60)
+  cfg.surfaceModes.general = modeOf('riskGeneralMode')
+  if (cfg.surfaceModes.general === 'record') cfg.generalOn = false
+  else if (cfg.surfaceModes.general === 'high') {
+    cfg.generalOn = true
+    cfg.generalHits = Math.max(2, Math.round(cfg.generalHits * 0.6))
+    cfg.generalBanMin = Math.min(1440, Math.round(cfg.generalBanMin * 1.5))
+    cfg.surfaceTuned = cfg.surfaceTuned || {}
+    cfg.surfaceTuned.general = { actionLine: Math.min(cfg.actionLine, 50), throttleLine: Math.min(cfg.throttleLine, 50), minEvidence: Math.max(1, cfg.minEvidence - 1) }
+  }
   riskMlRuntimeOn = !!cfg.mlOn
   return cfg
 }
@@ -9872,7 +9888,7 @@ function riskHistEventOfDeviceEvent(device, e) {
   return null
 }
 
-const RISK_SERVER_SRC = new Set(['ssh', 'oss', 'download', 'mirror', 'site', 'web', 'www'])
+const RISK_SERVER_SRC = new Set(['ssh', 'oss', 'download', 'mirror', 'site', 'web', 'www', 'general'])
 
 function riskServerEvent(raw, hint) {
   if (!raw || typeof raw !== 'object') return null
@@ -9925,6 +9941,10 @@ function riskServerSignalsOfEvent(ev) {
       const authed = ev.status >= 200 && ev.status < 400
       if (!authed || prefix.includes('..') || prefix.startsWith('/')) out.oss_list = ev.path.slice(0, 80)
     }
+  } else if (ev.src === 'general') {
+    if (ev.op === 'port_scan' || ev.op === 'port_flood') out.port_scan = String(ev.path || 'port').slice(0, 80)
+    if (ev.status === 403 || ev.status === 444) out.port_deny = String(ev.path || 'port').slice(0, 80)
+    if (RISK_SCANNER_UA_RE.test(ev.ua)) out.scanner_ua = String(ev.ua).slice(0, 60)
   } else if (ev.src === 'download') {
     if (ev.status === 401 || ev.status === 403) out.dl_sign_fail = `${ev.status} ${ev.path}`.slice(0, 80)
     if (RISK_PROBE_RE.test(ev.path)) out.dl_probe = ev.path.slice(0, 80)
@@ -10446,6 +10466,7 @@ async function handleAdminIpBans(request, env) {
           site: { on: c.siteOn, hits: c.siteHits, min: c.siteBanMin , mode: c.surfaceModes.site },
           web: { on: c.webOn, hits: c.webHits, min: c.webBanMin , mode: c.surfaceModes.web },
           www: { on: c.wwwOn, hits: c.wwwHits, min: c.wwwBanMin , mode: c.surfaceModes.www },
+          general: { on: c.generalOn, hits: c.generalHits, min: c.generalBanMin, mode: c.surfaceModes.general },
         },
       }
     })(),
@@ -10509,6 +10530,7 @@ function riskServerPolicy(src, cfg) {
   if (src === 'site') return { on: cfg.siteOn, hits: cfg.siteHits, min: cfg.siteBanMin }
   if (src === 'web') return { on: cfg.webOn, hits: cfg.webHits, min: cfg.webBanMin }
   if (src === 'www') return { on: cfg.wwwOn, hits: cfg.wwwHits, min: cfg.wwwBanMin }
+  if (src === 'general') return { on: cfg.generalOn, hits: cfg.generalHits, min: cfg.generalBanMin }
   return { on: false, hits: Infinity, min: 0 }
 }
 
@@ -10521,6 +10543,7 @@ function riskServerHitCount(src, sig, n) {
   if (src === 'mirror') return has('mirror_path', 'mirror_repo_probe', 'scanner_ua', 'headless_ua') ? n : 0
   // 401/403 在授权过期、站点维护时也会成批出现，不能单独触发封禁；只保留明确攻击特征。
   if (src === 'site' || src === 'web' || src === 'www') return has('site_drop', 'probe_path', 'sensitive_query', 'scanner_ua', 'site_critical') ? n : 0
+  if (src === 'general') return has('port_scan', 'port_deny', 'scanner_ua') ? n : 0
   return 0
 }
 
@@ -10649,7 +10672,7 @@ async function handleAdminRiskReport(request, env) {
   try { body = await request.json() } catch { return admJson({ error: '请求格式错误' }, 400) }
   const source = String((body && body.source) || '')
   if (!RISK_SERVER_SRC.has(source)) {
-    return admJson({ error: '仅支持 source=ssh|oss|download|mirror|site|web|www' }, 400)
+    return admJson({ error: '仅支持 source=ssh|oss|download|mirror|site|web|www|general' }, 400)
   }
   const list = Array.isArray(body.events) ? body.events.slice(0, 2000) : []
   if (!list.length) return admJson({ error: '缺少 events' }, 400)
