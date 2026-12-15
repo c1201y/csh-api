@@ -2419,6 +2419,14 @@ async function handleSubmit(request, env) {
 
 
 
+  {
+    const sKv = await gateKv()
+    const gMax = Math.max(0, Number(env.CSH_SUBMIT_GLOBAL_PER_DAY ?? 20))
+    if (gMax > 0 && !(await globalDailyAllow(sKv, 'submit', gMax))) {
+      return json({ error: '今日公共投稿名额已满，请明天再试。' }, 429, request, env)
+    }
+  }
+
   const referenced = [...new Set(collectOssKeys(data).filter((k) => /^(?:upload|preview)\//.test(k)))]
   const previewReferenced = referenced.filter((k) => k.startsWith(PREVIEW_PREFIX + '/'))
   const regMap = await registryGetMany(env, referenced)
@@ -2688,11 +2696,16 @@ async function handleEchoCave(request, env) {
     return json({ error: `字条太长啦，最多 ${maxLen} 个字。` }, 400, request, env)
   }
 
-  // 每张字条都会在仓库里落一个文件，按来源限量，避免被刷成垃圾提交
   const echoKv = await gateKv()
   const dailyMax = Number(S.echoMaxPerDay) || 0
   if (dailyMax > 0 && !(await ipDailyAllow(echoKv, 'echo', dailyMax, request))) {
     return json({ error: `今天已经投过 ${dailyMax} 条了，明天再来吧。` }, 429, request, env)
+  }
+  {
+    const gMax = Math.max(0, Number(env.CSH_ECHO_GLOBAL_PER_DAY ?? 30))
+    if (gMax > 0 && !(await globalDailyAllow(echoKv, 'echo', gMax))) {
+      return json({ error: '今日公共字条名额已满，请明天再试。' }, 429, request, env)
+    }
   }
 
   const apiBase = `https://api.github.com/repos/${env.GITHUB_OWNER}/${env.GITHUB_REPO}/contents`
@@ -2743,6 +2756,13 @@ async function handleFeedback(request, env) {
   const fbMax = Number((await settingsOf(env)).feedbackMaxPerDay) || 0
   if (fbMax > 0 && !(await ipDailyAllow(fbKv, 'fb', fbMax, request))) {
     return json({ error: `今天已经提交过 ${fbMax} 条反馈了，明天再来吧。` }, 429, request, env)
+  }
+
+  {
+    const gMax = Math.max(0, Number(env.CSH_FEEDBACK_GLOBAL_PER_DAY ?? 80))
+    if (gMax > 0 && !(await globalDailyAllow(fbKv, 'fb', gMax))) {
+      return json({ error: '今日公共反馈名额已满，请明天再试。' }, 429, request, env)
+    }
   }
 
   const str = (value) => (typeof value === 'string' ? value.trim() : '')
@@ -10871,6 +10891,21 @@ async function ipDailyAllow(kv, scope, limit, request) {
     const ipHash = (await sha256Hex(reqIp(request))).slice(0, 24)
     const day = new Date().toISOString().slice(0, 10)
     const key = `quota:${scope}:${ipHash}:${day}`
+    const next = await kvUpdate(kv, key, (current) => {
+      const used = Number(current?.n) || 0
+      return used >= limit ? undefined : { n: used + 1, _exp: Date.now() + 2 * 86400 * 1000 }
+    })
+    return !!next && Number(next.n) <= limit
+  } catch {}
+  return true
+}
+
+/** 全局每日总配额：所有来源合计，防止匿名接口被批量刷写仓库。 */
+async function globalDailyAllow(kv, scope, limit) {
+  if (!(limit > 0)) return true
+  try {
+    const day = new Date().toISOString().slice(0, 10)
+    const key = `quota:global:${scope}:${day}`
     const next = await kvUpdate(kv, key, (current) => {
       const used = Number(current?.n) || 0
       return used >= limit ? undefined : { n: used + 1, _exp: Date.now() + 2 * 86400 * 1000 }
