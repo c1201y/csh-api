@@ -204,6 +204,18 @@ const ANN_DURATION_DEFAULT = 30
 const ANN_PAIR_DEVICE_MAX = 128
 
 const ANN_NEW_PAIR_PER_IP_DAY = 100
+// ---- 远程控制中继（配对码通道）：安卓教师端只输入 6 位配对码即可跨网络操控教室电脑 ----
+const RMC_ID = '__remote__'
+const RMC_TEXT_MAX = 200
+const RMC_FROM_MAX = 20
+const RMC_RESULT_MAX = 240
+const RMC_TTL = 60
+const RMC_RESULT_TTL = 90
+const RMC_BIND_TTL = 12 * 3600
+const RMC_TOUCH_MS = 30 * 1000
+const RMC_SEND_PER_MIN = 40
+const RMC_PAIR_DEVICE_MAX = 128
+const RMC_IMAGE_MAX_BYTES = 1200 * 1024
 
 const UNSAFE_NAME_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\\:*?"<>|%#]+/g
 
@@ -4620,9 +4632,154 @@ async function gateAnn(kv, body) {
   return { ok: false, error: 'unknown op' }
 }
 
+// ---- 远程控制中继 op ----
+async function gateRelay(kv, body) {
+  const op = String(body.op || '')
+  const pairCode = String(body.pairCode || '')
+  const now = Date.now()
+  if (op === 'rmc-exec') {
+    const src = String(body.src || '').slice(0, 40)
+    if (src) {
+      const srcKey = 'gate:rmc:s:' + src
+      const sr = (await kvJson(kv, srcKey)) || null
+      const win = 60 * 1000
+      const fresh = sr && Number.isFinite(sr.w) && now - sr.w < win
+      const n = fresh ? Number(sr.n) || 0 : 0
+      if (n >= RMC_SEND_PER_MIN) return { ok: false, error: 'rate_limited' }
+      await kvSave(kv, srcKey, { w: fresh ? sr.w : now, n: n + 1, _exp: now + 3600 * 1000 })
+    }
+    const regKey = 'gate:rmc:d:' + pairCode
+    const reg = (await kvJson(kv, regKey)) || {}
+    const cutoff = now - RMC_BIND_TTL * 1000
+    let cleaned = false
+    for (const dev of Object.keys(reg)) {
+      const v = reg[dev]
+      const t = v && typeof v === 'object' ? v.t : v
+      if (!Number.isFinite(t) || t < cutoff) { delete reg[dev]; cleaned = true }
+    }
+    if (cleaned) await kvSave(kv, regKey, reg)
+    if (Object.keys(reg).length === 0) return { ok: false, error: 'no_device' }
+    const id = `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    const job = cleanRelayJob(body)
+    await kvSave(kv, 'gate:rmc:j:' + pairCode + ':' + id, {
+      _exp: now + RMC_TTL * 1000,
+      id,
+      job,
+      ts: now,
+    })
+    await kvSave(kv, 'gate:rmc:q:' + pairCode, { id, ts: now, _exp: now + RMC_TTL * 1000 })
+    return { ok: true, id }
+  }
+  if (op === 'rmc-poll') {
+    const deviceId = String(body.deviceId || '')
+    const regKey = 'gate:rmc:d:' + pairCode
+    const prev = (await kvJson(kv, regKey)) || {}
+    if (!prev[deviceId] && Object.keys(prev).length >= RMC_PAIR_DEVICE_MAX) {
+      return { ok: false, error: 'pair_full' }
+    }
+    const touch = prev[deviceId]
+    if (!touch || now - (Number(touch.t) || 0) > RMC_TOUCH_MS) {
+      prev[deviceId] = { t: now }
+      await kvSave(kv, regKey, prev)
+    }
+    const qKey = 'gate:rmc:q:' + pairCode
+    const pending = (await kvJson(kv, qKey)) || null
+    if (!pending || !pending.id) return { ok: true, job: null }
+    const jKey = 'gate:rmc:j:' + pairCode + ':' + pending.id
+    const rec = (await kvJson(kv, jKey)) || null
+    if (!rec || !alive(rec)) {
+      try { await kv.delete(jKey) } catch {}
+      return { ok: true, job: null }
+    }
+    if (rec.takenBy && rec.takenBy !== deviceId) return { ok: true, job: null }
+    const isNew = !rec.takenBy
+    rec.takenBy = deviceId
+    if (isNew) await kvSave(kv, jKey, rec)
+    return { ok: true, id: rec.id, job: rec.job }
+  }
+  if (op === 'rmc-result') {
+    const id = String(body.id || '')
+    if (!id) return { ok: false, error: 'bad_request' }
+    const jKey = 'gate:rmc:j:' + pairCode + ':' + id
+    const rec = (await kvJson(kv, jKey)) || null
+    if (!rec) return { ok: false, error: 'not_found' }
+    const result = {
+      _exp: now + RMC_RESULT_TTL * 1000,
+      id,
+      ok: body.ok === true,
+      result: String(body.result == null ? '' : body.result).slice(0, RMC_RESULT_MAX),
+      error: String(body.error == null ? '' : body.error).slice(0, RMC_RESULT_MAX),
+      done: true,
+      ts: now,
+      by: String(body.deviceId || '').slice(0, 64),
+    }
+    await kvSave(kv, 'gate:rmc:r:' + pairCode + ':' + id, result)
+    rec.done = true
+    if (rec.takenBy) {
+      await kvSave(kv, 'gate:rmc:res:' + pairCode + ':' + rec.takenBy, { id, ts: now, _exp: now + RMC_RESULT_TTL * 1000 })
+    }
+    try { await kv.delete(jKey) } catch {}
+    return { ok: true }
+  }
+  if (op === 'rmc-check') {
+    const id = String(body.id || '')
+    const rKey = 'gate:rmc:r:' + pairCode + ':' + id
+    const rec = (await kvJson(kv, rKey)) || null
+    if (!rec || !alive(rec)) return { ok: true, done: false }
+    return { ok: true, done: true, id: rec.id, ok: rec.ok, result: rec.result, error: rec.error, ts: rec.ts }
+  }
+  if (op === 'rmc-status') {
+    const regKey = 'gate:rmc:d:' + pairCode
+    const reg = (await kvJson(kv, regKey)) || {}
+    const cutoff = now - RMC_BIND_TTL * 1000
+    let n = 0
+    for (const dev of Object.keys(reg)) {
+      const v = reg[dev]
+      const t = v && typeof v === 'object' ? v.t : v
+      if (Number.isFinite(t) && t >= cutoff) n += 1
+    }
+    return { ok: true, online: n }
+  }
+  return { ok: false, error: 'unknown op' }
+}
+
+function cleanRelayJob(body) {
+  const job = {}
+  const action = String(body.action || '').slice(0, 40)
+  job.action = action
+  if (body.text !== undefined && body.text !== null) job.text = String(body.text).slice(0, RMC_TEXT_MAX)
+  if (body.from !== undefined && body.from !== null) job.from = String(body.from).slice(0, RMC_FROM_MAX)
+  if (body.duration !== undefined) job.duration = Math.max(0, Math.min(600, Number(body.duration) || 0))
+  if (body.speak !== undefined) job.speak = body.speak === true
+  if (body.minutes !== undefined) job.minutes = Math.max(0, Math.min(600, Number(body.minutes) || 0))
+  if (body.level !== undefined) job.level = Math.max(0, Math.min(100, Number(body.level) || 0))
+  if (body.muted !== undefined) job.muted = body.muted === true
+  if (body.stretch !== undefined) job.stretch = body.stretch === true
+  if (typeof body.image === 'string' && body.image.length > 0 && body.image.length <= RMC_IMAGE_MAX_BYTES) {
+    job.image = body.image
+  }
+  return job
+}
+
+async function relayOp(env, payload) {
+  if (!env.DL_GATE) return null
+  try {
+    const id = env.DL_GATE.idFromName(RMC_ID)
+    const res = await env.DL_GATE.get(id).fetch('https://dl-gate/op', {
+      method: 'POST',
+      body: JSON.stringify(Object.assign({}, payload)),
+    })
+    return await res.json()
+  } catch (err) {
+    console.error('relay op error:', err && err.message)
+    return null
+  }
+}
+
 async function gateDispatch(kv, name, body) {
   const op = String(body.op || 'check')
   if (name === ANN_ID) return gateAnn(kv, body)
+  if (name === RMC_ID) return gateRelay(kv, body)
   if (op === 'sign-check') return gateSignCheck(kv, body)
   if (op === 'mirror-check') return gateMirrorCheck(kv, body)
   if (name === REGISTRY_ID) return gateRegistry(kv, body)
@@ -4988,6 +5145,79 @@ async function handleAnnounceSend(request, env) {
   return json({ error: 'internal' }, 500, request, env)
 }
 
+async function handleRelayExec(request, env) {
+  let data
+  try { data = await request.json() } catch { return json({ error: 'bad_request' }, 400, request, env) }
+  const pairCode = String(data?.pairCode || '').trim()
+  if (!/^\d{6}$/.test(pairCode)) return json({ error: 'bad_request' }, 400, request, env)
+  const action = String(data?.action || '').trim()
+  if (!action) return json({ error: 'bad_request' }, 400, request, env)
+  const src = (await sha256Hex(`${clientIpOf(request)}|${deviceIdOf(request)}`)).slice(0, 24)
+  const out = await relayOp(env, Object.assign({}, data, { op: 'rmc-exec', pairCode, action, src }))
+  if (!out) return json({ error: 'internal' }, 500, request, env)
+  if (out.ok) return json({ ok: true, id: out.id }, 200, request, env)
+  if (out.error === 'rate_limited') return json({ error: 'rate_limited' }, 429, request, env)
+  if (out.error === 'no_device') return json({ error: 'no_device' }, 403, request, env)
+  return json({ error: 'internal' }, 500, request, env)
+}
+
+async function handleRelayPoll(request, env) {
+  const url = new URL(request.url)
+  const deviceId = (url.searchParams.get('deviceId') || '').trim()
+  const pairCode = (url.searchParams.get('pairCode') || '').trim()
+  if (!/^[0-9a-f]{16,64}$/i.test(deviceId) || !/^\d{6}$/.test(pairCode)) {
+    return json({ error: 'bad_request' }, 400, request, env)
+  }
+  const out = await relayOp(env, { op: 'rmc-poll', deviceId, pairCode })
+  if (!out) return json({ error: 'internal' }, 500, request, env)
+  if (!out.ok) {
+    if (out.error === 'pair_full') return json({ error: 'pair_full', message: '这个配对码下的设备数已满。' }, 429, request, env)
+    return json({ error: out.error || 'unknown_pair' }, 403, request, env)
+  }
+  if (!out.job) return new Response(null, { status: 204, headers: corsHeaders(request, env) })
+  return json({ ok: true, id: out.id, job: out.job }, 200, request, env)
+}
+
+async function handleRelayResult(request, env) {
+  let data
+  try { data = await request.json() } catch { return json({ error: 'bad_request' }, 400, request, env) }
+  const pairCode = String(data?.pairCode || '').trim()
+  const id = String(data?.id || '').trim()
+  const deviceId = String(data?.deviceId || '').trim()
+  if (!/^\d{6}$/.test(pairCode) || !id || !/^[0-9a-f]{16,64}$/i.test(deviceId)) {
+    return json({ error: 'bad_request' }, 400, request, env)
+  }
+  const out = await relayOp(env, {
+    op: 'rmc-result', pairCode, id, deviceId,
+    ok: data?.ok === true,
+    result: data?.result == null ? '' : String(data.result),
+    error: data?.error == null ? '' : String(data.error),
+  })
+  if (!out) return json({ error: 'internal' }, 500, request, env)
+  if (!out.ok) return json({ error: out.error || 'not_found' }, 403, request, env)
+  return json({ ok: true }, 200, request, env)
+}
+
+async function handleRelayCheck(request, env) {
+  const url = new URL(request.url)
+  const pairCode = (url.searchParams.get('pairCode') || '').trim()
+  const id = (url.searchParams.get('id') || '').trim()
+  if (!/^\d{6}$/.test(pairCode) || !id) return json({ error: 'bad_request' }, 400, request, env)
+  const out = await relayOp(env, { op: 'rmc-check', pairCode, id })
+  if (!out) return json({ error: 'internal' }, 500, request, env)
+  if (!out.ok) return json({ error: out.error || 'internal' }, 403, request, env)
+  return json({ ok: true, done: out.done === true, id: out.id || '', ok: out.ok === true, result: out.result || null, error: out.error || null, ts: out.ts || 0 }, 200, request, env)
+}
+
+async function handleRelayStatus(request, env) {
+  const url = new URL(request.url)
+  const pairCode = (url.searchParams.get('pairCode') || '').trim()
+  if (!/^\d{6}$/.test(pairCode)) return json({ error: 'bad_request' }, 400, request, env)
+  const out = await relayOp(env, { op: 'rmc-status', pairCode })
+  if (!out) return json({ error: 'internal' }, 500, request, env)
+  if (!out.ok) return json({ error: out.error || 'internal' }, 403, request, env)
+  return json({ ok: true, online: Math.max(0, Number(out.online) || 0) }, 200, request, env)
+}
 async function handleAnnouncePoll(request, env) {
   const url = new URL(request.url)
   const deviceId = (url.searchParams.get('deviceId') || '').trim()
@@ -6196,7 +6426,7 @@ function riskSurfaceOf(pathname) {
   const hit = RISK_SURFACE.get(p)
   if (hit) return hit
   if (p.startsWith('/api/admin/')) return 'admin'
-  if (p.startsWith('/api/announce/') || p.startsWith('/api/workspace/')) return 'site'
+  if (p.startsWith('/api/announce/') || p.startsWith('/api/workspace/') || p.startsWith('/api/remote/')) return 'site'
   return p.startsWith('/api/') ? 'other' : ''
 }
 
@@ -11639,6 +11869,21 @@ async function routeRequest(request, env, ctx) {
     }
     if (url.pathname === '/api/announce/list' && request.method === 'GET') {
       return handleAnnounceList(request, env)
+    }
+    if (url.pathname === '/api/remote/exec' && request.method === 'POST') {
+      return handleRelayExec(request, env)
+    }
+    if (url.pathname === '/api/remote/poll' && request.method === 'GET') {
+      return handleRelayPoll(request, env)
+    }
+    if (url.pathname === '/api/remote/result' && request.method === 'POST') {
+      return handleRelayResult(request, env)
+    }
+    if (url.pathname === '/api/remote/check' && request.method === 'GET') {
+      return handleRelayCheck(request, env)
+    }
+    if (url.pathname === '/api/remote/status' && request.method === 'GET') {
+      return handleRelayStatus(request, env)
     }
 
     return json({ error: 'Not Found' }, 404, request, env)
