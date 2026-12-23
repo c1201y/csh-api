@@ -44,10 +44,10 @@ jobs:
           export SSHPASS="$ECS_PASSWORD"
           sshpass -e ssh $SSHPASS_ARGS "$ECS_USER@$ECS_HOST" 'mkdir -p /opt/csh-backend-go/src /opt/csh-backend-go/bin'
           sshpass -e scp $SSHPASS_ARGS /tmp/csh-go-src.tgz "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/src/"
-          sshpass -e scp $SSHPASS_ARGS bin/csh-api-linux "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/bin/csh-api"
-          sshpass -e scp $SSHPASS_ARGS bin/csh-stats-linux "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/bin/csh-stats"
+          sshpass -e scp $SSHPASS_ARGS bin/csh-api-linux "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/bin/csh-api.new"
+          sshpass -e scp $SSHPASS_ARGS bin/csh-stats-linux "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/bin/csh-stats.new"
           sshpass -e ssh $SSHPASS_ARGS "$ECS_USER@$ECS_HOST" \
-            'tar -xzf /opt/csh-backend-go/src/csh-go-src.tgz -C /opt/csh-backend-go/src && chmod 755 /opt/csh-backend-go/bin/csh-api /opt/csh-backend-go/bin/csh-stats'
+            'tar -xzf /opt/csh-backend-go/src/csh-go-src.tgz -C /opt/csh-backend-go/src && chmod 755 /opt/csh-backend-go/bin/csh-api.new /opt/csh-backend-go/bin/csh-stats.new'
 
       - name: Deploy on ECS (backup, migrate, restart, health check)
         env:
