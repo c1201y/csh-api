@@ -35,7 +35,10 @@ fi
 # Stop old Node API before migrating state.
 systemctl stop csh-api 2>/dev/null || true
 
-# Migrate file KV -> SQLite once (skip if DB already has rows).
+# The workflow uploads binaries to $GO_DIR/bin/csh-api and csh-stats.
+test -x "$GO_DIR/bin/csh-api" || { log "missing $GO_DIR/bin/csh-api"; exit 1; }
+
+# Migrate file KV -> SQLite once (skip if DB already exists).
 if [ ! -f "$DB" ]; then
   log "migrating file KV -> SQLite..."
   CSH_ENV_FILE=/etc/csh-backend/csh-api.env \
@@ -58,9 +61,9 @@ cp "$GO_DIR/bin/csh-stats" "$GO_DIR/bin/csh-stats.prev" 2>/dev/null || true
 cp /etc/systemd/system/csh-api.service "$GO_DIR/csh-api.service.prev" 2>/dev/null || true
 cp /etc/systemd/system/csh-stats.service "$GO_DIR/csh-stats.service.prev" 2>/dev/null || true
 
-# Install new Go binaries and systemd units.
-install -m 755 -o cshapi -g cshapi "$GO_DIR/bin/csh-api-linux" "$GO_DIR/bin/csh-api"
-install -m 755 -o cshstats -g cshstats "$GO_DIR/bin/csh-stats-linux" "$GO_DIR/bin/csh-stats"
+# Install systemd units (binaries already uploaded by workflow).
+chown cshapi:cshapi "$GO_DIR/bin/csh-api"
+chown cshstats:cshstats "$GO_DIR/bin/csh-stats"
 install -m 644 "$GO_DIR/src/deploy/csh-api.service" /etc/systemd/system/csh-api.service
 install -m 644 "$GO_DIR/src/deploy/csh-stats.service" /etc/systemd/system/csh-stats.service
 chown -R cshapi:cshapi "$DB"* 2>/dev/null || true
@@ -80,14 +83,23 @@ for _ in $(seq 1 20); do
 done
 
 if [ "$healthy" != 1 ]; then
-  log "health check failed, rolling back..."
+  log "health check failed, rolling back to original Node backend..."
   systemctl stop csh-api csh-stats
-  [ -f "$GO_DIR/bin/csh-api.prev" ] && cp "$GO_DIR/bin/csh-api.prev" "$GO_DIR/bin/csh-api"
-  [ -f "$GO_DIR/bin/csh-stats.prev" ] && cp "$GO_DIR/bin/csh-stats.prev" "$GO_DIR/bin/csh-stats"
-  [ -f "$GO_DIR/csh-api.service.prev" ] && cp "$GO_DIR/csh-api.service.prev" /etc/systemd/system/csh-api.service
-  [ -f "$GO_DIR/csh-stats.service.prev" ] && cp "$GO_DIR/csh-stats.service.prev" /etc/systemd/system/csh-stats.service
-  systemctl daemon-reload
-  systemctl start csh-api csh-stats
+  NODE_UNIT=$(ls -t "$BACKUP"/csh-api.service.* 2>/dev/null | head -1)
+  if [ -n "$NODE_UNIT" ]; then
+    cp "$NODE_UNIT" /etc/systemd/system/csh-api.service
+    NODE_STATS_UNIT=$(ls -t "$BACKUP"/csh-stats.service.* 2>/dev/null | head -1)
+    [ -n "$NODE_STATS_UNIT" ] && cp "$NODE_STATS_UNIT" /etc/systemd/system/csh-stats.service
+    systemctl daemon-reload
+    systemctl start csh-api csh-stats
+  else
+    [ -f "$GO_DIR/bin/csh-api.prev" ] && cp "$GO_DIR/bin/csh-api.prev" "$GO_DIR/bin/csh-api"
+    [ -f "$GO_DIR/bin/csh-stats.prev" ] && cp "$GO_DIR/bin/csh-stats.prev" "$GO_DIR/bin/csh-stats"
+    [ -f "$GO_DIR/csh-api.service.prev" ] && cp "$GO_DIR/csh-api.service.prev" /etc/systemd/system/csh-api.service
+    [ -f "$GO_DIR/csh-stats.service.prev" ] && cp "$GO_DIR/csh-stats.service.prev" /etc/systemd/system/csh-stats.service
+    systemctl daemon-reload
+    systemctl start csh-api csh-stats
+  fi
   exit 1
 fi
 
