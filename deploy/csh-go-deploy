@@ -32,10 +32,17 @@ if [ ! -f "$BACKUP/.node-backed-up" ]; then
   log "backup done"
 fi
 
-# Stop old Node API before migrating state.
-systemctl stop csh-api 2>/dev/null || true
+# Stop services BEFORE replacing binaries (avoids "text file busy" on scp/mv).
+systemctl stop csh-api csh-stats 2>/dev/null || true
 
-# The workflow uploads binaries to $GO_DIR/bin/csh-api and csh-stats.
+# Promote uploaded .new binaries into place.
+if [ -f "$GO_DIR/bin/csh-api.new" ]; then
+  mv -f "$GO_DIR/bin/csh-api.new" "$GO_DIR/bin/csh-api"
+fi
+if [ -f "$GO_DIR/bin/csh-stats.new" ]; then
+  mv -f "$GO_DIR/bin/csh-stats.new" "$GO_DIR/bin/csh-stats"
+fi
+chmod 755 "$GO_DIR/bin/csh-api" "$GO_DIR/bin/csh-stats" 2>/dev/null || true
 test -x "$GO_DIR/bin/csh-api" || { log "missing $GO_DIR/bin/csh-api"; exit 1; }
 
 # Migrate file KV -> SQLite once (skip if DB already exists).
