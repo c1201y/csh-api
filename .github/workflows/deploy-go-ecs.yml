@@ -45,8 +45,10 @@ jobs:
             go.mod go.sum cmd internal deploy \
             "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/src/"
           sshpass -p "$ECS_PASSWORD" scp $SSHPASS_ARGS \
-            bin/csh-api-linux bin/csh-stats-linux \
-            "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/"
+            bin/csh-api-linux "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/bin/csh-api"
+          sshpass -p "$ECS_PASSWORD" scp $SSHPASS_ARGS \
+            bin/csh-stats-linux "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/bin/csh-stats"
+          sshpass -p "$ECS_PASSWORD" ssh $SSHPASS_ARGS "$ECS_USER@$ECS_HOST" 'chmod 755 /opt/csh-backend-go/bin/csh-api /opt/csh-backend-go/bin/csh-stats'
 
       - name: Deploy on ECS (backup, migrate, restart, health check)
         env:
