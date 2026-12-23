@@ -1,0 +1,75 @@
+name: Deploy Go csh-api to ECS
+
+on:
+  push:
+    branches: [ECS]
+  workflow_dispatch:
+
+concurrency:
+  group: csh-api-go-ecs
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ECS
+
+      - name: Install sshpass
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+
+      - name: Verify Go sources present
+        run: |
+          test -f go.mod
+          test -f cmd/csh-api/main.go
+          test -f cmd/csh-stats/main.go
+          test -f deploy/csh-api.service
+          test -f deploy/csh-stats.service
+          echo "Go sources OK"
+
+      - name: Upload sources to ECS
+        env:
+          ECS_HOST: ${{ secrets.ECS_HOST }}
+          ECS_USER: ${{ secrets.ECS_USER }}
+          ECS_PASSWORD: ${{ secrets.ECS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SSHPASS_ARGS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          sshpass -p "$ECS_PASSWORD" ssh $SSHPASS_ARGS "$ECS_USER@$ECS_HOST" 'mkdir -p /opt/csh-backend-go/src'
+          sshpass -p "$ECS_PASSWORD" scp $SSHPASS_ARGS -r \
+            go.mod go.sum cmd internal deploy \
+            "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/src/"
+          sshpass -p "$ECS_PASSWORD" scp $SSHPASS_ARGS \
+            bin/csh-api-linux bin/csh-stats-linux \
+            "$ECS_USER@$ECS_HOST:/opt/csh-backend-go/"
+
+      - name: Deploy on ECS (backup, migrate, restart, health check)
+        env:
+          ECS_HOST: ${{ secrets.ECS_HOST }}
+          ECS_USER: ${{ secrets.ECS_USER }}
+          ECS_PASSWORD: ${{ secrets.ECS_PASSWORD }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sshpass -p "$ECS_PASSWORD" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            "$ECS_USER@$ECS_HOST" "GITHUB_SHA=${GITHUB_SHA} sudo /usr/local/sbin/csh-go-deploy"
+
+      - name: Verify health
+        run: |
+          for i in $(seq 1 15); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8787/healthz >/dev/null 2>&1 || true; then
+              echo "done"
+            fi
+            if curl -fsS --max-time 5 https://api.classsoftwarehub.cn/healthz >/dev/null; then
+              echo "ECS health OK"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "health check failed" >&2
+          exit 1
