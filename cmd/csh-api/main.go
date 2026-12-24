@@ -220,13 +220,18 @@ func main() {
 			return
 		}
 		// Body size limit mirrors the adapter's 413 behavior.
-		if r.ContentLength > maxBody {
-			w.Header().Set("content-type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "request body too large"})
-			return
+		// 例外：/api/oss-put 是流式上传通道（handler 按 key 前缀自行限长：
+		// icon 1MB / preview 5MB / upload 最高 2.5GB），不套用通用上限，
+		// 否则大文件上传会被 16MB 的 413 拦截。
+		if !(r.Method == http.MethodPut && r.URL.Path == "/api/oss-put") {
+			if r.ContentLength > maxBody {
+				w.Header().Set("content-type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "request body too large"})
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		app.ServeHTTP(w, r)
 	})
 

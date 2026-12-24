@@ -10,12 +10,29 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// 共享客户端：避免每次请求新建 Transport 泄漏连接。
+// 中继 PUT 的总时长不设上限（大文件），但建连/响应头必须有超时防止挂死。
+var ossRelayHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: 90 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	},
+}
+
+var ossPostHTTPClient = &http.Client{Timeout: 120 * time.Second}
 
 var ossRelayKeyRE = regexp.MustCompile(`(?i)^(icon|preview|upload)/(\d{4})/(\d{2})/([a-z0-9]+)-([a-z0-9]+)-([^/]{1,120})$`)
 
@@ -72,6 +89,11 @@ func (a *App) handleOssPut(c *RequestContext) {
 		return
 	}
 
+	// 声明长度已超限时直接 413，不再读取 body
+	if c.R.ContentLength > max {
+		a.jsonResponse(c, 413, errBody("文件太大"))
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(c.R.Body, max+1))
 	if err != nil {
 		a.jsonResponse(c, 400, errBody("读取上传内容失败"))
@@ -145,8 +167,7 @@ func ossPutViaPostPolicy(postURL string, fields map[string]any, key string, body
 	}
 	req.ContentLength = int64(buf.Len())
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := ossPostHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("700")
 	}
@@ -185,7 +206,7 @@ func (a *App) ossPutRelayUpload(c *RequestContext, key, ctype string, max int64)
 	} else {
 		src = c.R.Body
 	}
-	req, err := http.NewRequest(http.MethodPut, target, src)
+	req, err := http.NewRequestWithContext(c.R.Context(), http.MethodPut, target, src)
 	if err != nil {
 		a.jsonResponse(c, 400, errBody("key 不合法"))
 		return
@@ -194,8 +215,7 @@ func (a *App) ossPutRelayUpload(c *RequestContext, key, ctype string, max int64)
 	req.Header.Set("Content-Type", ctype)
 	req.Header.Set("x-api-key", relayKey)
 
-	client := &http.Client{Timeout: 0}
-	resp, err := client.Do(req)
+	resp, err := ossRelayHTTPClient.Do(req)
 	if err != nil {
 		a.jsonResponse(c, 502, errBody("上传中继不可用"))
 		return
