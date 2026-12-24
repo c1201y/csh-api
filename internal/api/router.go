@@ -57,6 +57,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleFeedback(c)
 	case c.Path == "/api/oss-sign" && c.Method == http.MethodPost:
 		a.handleOssSign(c)
+	case c.Path == "/api/oss-put" && c.Method == http.MethodPut:
+		a.handleOssPut(c)
 	case c.Path == "/api/mirror-sign" && c.Method == http.MethodGet:
 		a.handleMirrorSign(c)
 	case c.Path == "/api/embed-sign" && c.Method == http.MethodGet:
