@@ -8,9 +8,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: crawler-ranges
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       CSH_ADMIN_API_TOKEN: ${{ secrets.CSH_ADMIN_API_TOKEN }}
       CSH_API_URL: ${{ vars.CSH_API_URL }}
@@ -22,7 +27,12 @@ jobs:
       # 只写运行时 KV，不提交代码，不触发 EdgeOne 构建/发布。
       - name: 写入运行时 KV
         if: env.CSH_ADMIN_API_TOKEN != ''
-        run: node tools/fetch-crawler-ranges.mjs --upload --no-file
+        run: |
+          for i in 1 2 3; do
+            if node tools/fetch-crawler-ranges.mjs --upload --no-file; then exit 0; fi
+            if [ "$i" = 3 ]; then echo "::error::写入运行时 KV 失败（已重试 3 次）"; exit 1; fi
+            sleep $((RANDOM % 4 + 2))
+          done
       - name: 未配置令牌时跳过
         if: env.CSH_ADMIN_API_TOKEN == ''
         run: echo "::notice::未配置 CSH_ADMIN_API_TOKEN，跳过运行时更新；继续使用仓库内置兜底 IP 段。"
