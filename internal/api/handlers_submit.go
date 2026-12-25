@@ -410,6 +410,8 @@ type dlGateResult struct {
 	ok     bool
 	status int
 	err    string
+	// tickT 为本次占用配额的时间戳（>0 时失败需 submit-untick 回滚）
+	tickT float64
 }
 
 func dlSubmitGate(app *App, d map[string]any, sid string) dlGateResult {
@@ -444,32 +446,36 @@ func dlSubmitGate(app *App, d map[string]any, sid string) dlGateResult {
 				}
 			}
 			if !hasWebsite && !hasStore && !hasLink {
-				return dlGateResult{false, http.StatusForbidden,
-					"这条投稿没有任何来源：请至少填写「官方网站」或「应用商店链接」，并在下载项里给出一条下载地址（官网下载页 / 网盘 / 直链均可）。如果软件有公开仓库，填 GitHub 仓库会更方便审核。"}
+				return dlGateResult{ok: false, status: http.StatusForbidden,
+					err: "这条投稿没有任何来源：请至少填写「官方网站」或「应用商店链接」，并在下载项里给出一条下载地址（官网下载页 / 网盘 / 直链均可）。如果软件有公开仓库，填 GitHub 仓库会更方便审核。"}
 			}
 		}
 	}
 	if sid == "" {
 		return dlGateResult{ok: true}
 	}
-	maxPerDay := dlNum(limits["maxPerDay"])
-	if maxPerDay > 0 {
-		tick := dlRegistryOp(app, map[string]any{"op": "submit-tick", "sid": sid})
-		if tick != nil && dlBool(tick["ok"]) && dlNum(tick["used"]) > maxPerDay {
-			return dlGateResult{false, http.StatusTooManyRequests,
-				"提交太频繁：同一台设备 24 小时内最多提交 " + dlFmtNum(maxPerDay) + " 次，请稍后再试。"}
-		}
-	}
 	maxPending := dlNum(limits["maxPending"])
 	if maxPending > 0 {
 		n := dlCountPendingIssues(app, sid)
 		if n >= 0 && float64(n) >= maxPending {
-			return dlGateResult{false, http.StatusTooManyRequests,
-				"你还有 " + dlFmtNum(float64(n)) + " 条投稿在等待审核（上限 " +
+			return dlGateResult{ok: false, status: http.StatusTooManyRequests,
+				err: "你还有 " + dlFmtNum(float64(n)) + " 条投稿在等待审核（上限 " +
 					dlFmtNum(maxPending) + " 条），请等管理员处理完再提交新的。"}
 		}
 	}
-	return dlGateResult{ok: true}
+	maxPerDay := dlNum(limits["maxPerDay"])
+	tickT := float64(0)
+	if maxPerDay > 0 {
+		tick := dlRegistryOp(app, map[string]any{"op": "submit-tick", "sid": sid, "max": maxPerDay})
+		if tick != nil && dlBool(tick["ok"]) {
+			if !dlBool(tick["allowed"]) {
+				return dlGateResult{ok: false, status: http.StatusTooManyRequests,
+					err: "提交太频繁：同一台设备 24 小时内最多提交 " + dlFmtNum(maxPerDay) + " 次，请稍后再试。"}
+			}
+			tickT = dlNum(tick["t"])
+		}
+	}
+	return dlGateResult{ok: true, tickT: tickT}
 }
 
 func dlFmtNum(n float64) string {
@@ -558,6 +564,15 @@ func (a *App) handleSubmit(c *RequestContext) {
 	if !gate.ok {
 		a.jsonResponse(c, gate.status, errBody(gate.err))
 		return
+	}
+	// 配额已占用：只有真正写入 GitHub 草稿成功才算一次；任何校验/探测/写入失败都回滚
+	submittedOK := false
+	if gate.tickT > 0 && sid != "" {
+		defer func() {
+			if !submittedOK {
+				_ = dlRegistryOp(a, map[string]any{"op": "submit-untick", "sid": sid, "t": gate.tickT})
+			}
+		}()
 	}
 
 	referenced := dlUnique(filterPrefixes(dlCollectOssKeys(d), "upload/", "preview/"))
@@ -835,6 +850,7 @@ func (a *App) handleSubmit(c *RequestContext) {
 		a.jsonResponse(c, http.StatusInternalServerError, errBody("提交失败，请稍后再试"))
 		return
 	}
+	submittedOK = true
 
 	// registryClaim on collectOssKeys(fileContent) — best effort.
 	fileContentMap := map[string]any{}
@@ -964,9 +980,13 @@ func (a *App) handleEchoCave(c *RequestContext) {
 	if n, ok := dlFinite(s["echoMaxPerDay"]); ok {
 		dailyMax = int(n)
 	}
-	if dailyMax > 0 && !dlIPDailyAllow(a, "echo", dailyMax, c) {
-		a.jsonResponse(c, http.StatusTooManyRequests, errBody("今天已经投过 "+strconv.Itoa(dailyMax)+" 条了，明天再来吧。"))
-		return
+	quotaUsed := false
+	if dailyMax > 0 {
+		if !dlIPDailyAllow(a, "echo", dailyMax, c) {
+			a.jsonResponse(c, http.StatusTooManyRequests, errBody("今天已经投过 "+strconv.Itoa(dailyMax)+" 条了，明天再来吧。"))
+			return
+		}
+		quotaUsed = true
 	}
 
 	stamp := strconv.FormatInt(time.Now().UnixMilli(), 10) + "-" + dlRandom6()
@@ -977,6 +997,9 @@ func (a *App) handleEchoCave(c *RequestContext) {
 	echoDraft.set("_提交时间", dlISO(time.Now().UnixMilli()))
 	content := dlPrettyJSON(echoDraft) + "\n"
 	if !dlGithubPut(a, filePath, "submit: 回声洞字条", content) {
+		if quotaUsed {
+			dlIPDailyRelease(a, "echo", c)
+		}
 		a.jsonResponse(c, http.StatusInternalServerError, errBody("投稿失败，请稍后再试"))
 		return
 	}
@@ -998,15 +1021,6 @@ func (a *App) handleFeedback(c *RequestContext) {
 		d = map[string]any{}
 	}
 	s := dlSettingsOf(a)
-	fbMax := 0
-	if n, ok := dlFinite(s["feedbackMaxPerDay"]); ok {
-		fbMax = int(n)
-	}
-	if fbMax > 0 && !dlIPDailyAllow(a, "fb", fbMax, c) {
-		a.jsonResponse(c, http.StatusTooManyRequests,
-			errBody("今天已经提交过 "+strconv.Itoa(fbMax)+" 条反馈了，明天再来吧。"))
-		return
-	}
 
 	str := func(key string) string {
 		if s, ok := d[key].(string); ok {
@@ -1058,6 +1072,20 @@ func (a *App) handleFeedback(c *RequestContext) {
 		return
 	}
 
+	fbMax := 0
+	if n, ok := dlFinite(s["feedbackMaxPerDay"]); ok {
+		fbMax = int(n)
+	}
+	fbQuotaUsed := false
+	if fbMax > 0 {
+		if !dlIPDailyAllow(a, "fb", fbMax, c) {
+			a.jsonResponse(c, http.StatusTooManyRequests,
+				errBody("今天已经提交过 "+strconv.Itoa(fbMax)+" 条反馈了，明天再来吧。"))
+			return
+		}
+		fbQuotaUsed = true
+	}
+
 	draft := newDlObj()
 	draft.set("_类型", "反馈")
 	draft.set("kind", kind)
@@ -1079,12 +1107,40 @@ func (a *App) handleFeedback(c *RequestContext) {
 	content := dlPrettyJSON(draft) + "\n"
 	message := "submit: 反馈 " + dlSliceRunes(title, 40)
 	if !dlGithubPut(a, filePath, message, content) {
+		if fbQuotaUsed {
+			dlIPDailyRelease(a, "fb", c)
+		}
 		a.jsonResponse(c, http.StatusInternalServerError, errBody("提交失败，请稍后再试"))
 		return
 	}
 	a.jsonResponse(c, http.StatusOK, map[string]any{
 		"success": true, "message": "反馈已提交！会尽快出现在公开议题列表里。",
 	})
+}
+
+// dlIPDailyRelease 回滚一次 dlIPDailyAllow 的占用（写入失败时不计入次数配额）。
+func dlIPDailyRelease(app *App, scope string, c *RequestContext) {
+	if app.KV == nil {
+		return
+	}
+	ipHash := dlSHA256Hex(dlIPOf(c))
+	if len(ipHash) > 24 {
+		ipHash = ipHash[:24]
+	}
+	day := time.Now().UTC().Format("2006-01-02")
+	key := "quota:" + scope + ":" + ipHash + ":" + day
+	unlock := lockKVKey(key)
+	defer unlock()
+	cur := dlMap(dlKvJson(app, key))
+	if cur == nil {
+		return
+	}
+	used := int(dlNum(cur["n"]))
+	if used <= 0 {
+		return
+	}
+	cur["n"] = float64(used - 1)
+	_ = dlKvSave(app, key, cur)
 }
 
 // dlIPDailyAllow mirrors ipDailyAllow: quota:<scope>:<sha256(ip)[:24]>:<UTC day>,

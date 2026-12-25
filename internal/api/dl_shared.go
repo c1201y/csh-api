@@ -415,7 +415,7 @@ func dlSettingsOf(app *App) map[string]any {
 		"signPerIpPerDay":    dlPickNum(nil, cfg.Get("SIGN_PER_IP_PER_DAY", ""), 20),
 		"signGlobalPerDay":   dlPickNum(nil, cfg.Get("SIGN_GLOBAL_PER_DAY", ""), 3000),
 		"signGlobalGbPerDay": math.Round(dlPickNum(nil, cfg.Get("SIGN_GLOBAL_BYTES_PER_DAY", ""), float64(20*1024*1024*1024))/float64(1024*1024*1024)),
-		"submitMaxPerDay":    dlPickNum(nil, cfg.Get("SUBMIT_MAX_PER_DAY", ""), 6),
+		"submitMaxPerDay":    dlPickNum(nil, cfg.Get("SUBMIT_MAX_PER_DAY", ""), 8),
 		"submitMaxPending":   dlPickNum(nil, cfg.Get("SUBMIT_MAX_PENDING", ""), 3),
 		"submitRequireSource": dlPickBool(nil, cfg.Get("SUBMIT_REQUIRE_SOURCE", ""), true),
 		"echoMaxPerDay":      float64(10),
@@ -971,6 +971,7 @@ func dlRegistryOp(app *App, payload map[string]any) map[string]any {
 		if sid == "" {
 			return map[string]any{"ok": false, "error": "sid 为空"}
 		}
+		max := dlNum(payload["max"])
 		blob := dlMap(dlKvJson(app, dlKVSubmit))
 		if blob == nil {
 			blob = map[string]any{}
@@ -982,35 +983,104 @@ func dlRegistryOp(app *App, payload map[string]any) map[string]any {
 		} else {
 			prevEntry = map[string]any{}
 		}
-		var ts []float64
-		for _, t := range dlStringSlice(prevEntry["ts"]) {
-			f := dlNum(t)
+		ts := []float64{}
+		addTs := func(v any) {
+			f := dlNum(v)
 			if now-f < dlSubmitWindowMs {
 				ts = append(ts, f)
 			}
 		}
-		// numbers may have been decoded as float64 (not strings)
 		if arr, ok := prevEntry["ts"].([]any); ok {
-			ts = nil
 			for _, t := range arr {
-				f := dlNum(t)
-				if now-f < dlSubmitWindowMs {
-					ts = append(ts, f)
+				addTs(t)
+			}
+		} else {
+			for _, t := range dlStringSlice(prevEntry["ts"]) {
+				addTs(t)
+			}
+		}
+		used := len(ts)
+		allowed := max <= 0 || float64(used) < max
+		if allowed {
+			ts = append(ts, now)
+			arr := make([]any, len(ts))
+			for i, f := range ts {
+				arr[i] = f
+			}
+			blob[sid] = map[string]any{"ts": arr, "updated": now}
+			for _, k := range dlKeys(blob) {
+				e := dlMap(blob[k])
+				u, ok := dlFinite(e["updated"])
+				if !ok || now-u > 30*86400*1000 {
+					delete(blob, k)
+				}
+			}
+			_ = dlKvSave(app, dlKVSubmit, blob)
+			used = len(ts)
+		}
+		res := out()
+		res["allowed"] = allowed
+		res["used"] = float64(used)
+		res["t"] = now
+		return res
+
+	case "submit-untick":
+		// 投稿失败时回退一次配额占用（只移除与 t 匹配的最后一条，缺省移除最新一条）
+		sid := dlStr(payload["sid"])
+		if len(sid) > 32 {
+			sid = sid[:32]
+		}
+		if sid == "" {
+			return map[string]any{"ok": false, "error": "sid 为空"}
+		}
+		t := dlNum(payload["t"])
+		blob := dlMap(dlKvJson(app, dlKVSubmit))
+		if blob == nil {
+			res := out()
+			res["used"] = float64(0)
+			return res
+		}
+		entry := dlMap(blob[sid])
+		if entry == nil {
+			res := out()
+			res["used"] = float64(0)
+			return res
+		}
+		ts := []float64{}
+		if arr, ok := entry["ts"].([]any); ok {
+			for _, v := range arr {
+				ts = append(ts, dlNum(v))
+			}
+		} else {
+			for _, v := range dlStringSlice(entry["ts"]) {
+				ts = append(ts, dlNum(v))
+			}
+		}
+		removeIdx := -1
+		if t > 0 {
+			for i := len(ts) - 1; i >= 0; i-- {
+				if math.Abs(ts[i]-t) < 1 {
+					removeIdx = i
+					break
 				}
 			}
 		}
-		ts = append(ts, now)
-		arr := make([]any, len(ts))
-		for i, f := range ts {
-			arr[i] = f
+		if removeIdx < 0 && len(ts) > 0 {
+			removeIdx = len(ts) - 1
 		}
-		blob[sid] = map[string]any{"ts": arr, "updated": now}
-		for _, k := range dlKeys(blob) {
-			e := dlMap(blob[k])
-			u, ok := dlFinite(e["updated"])
-			if !ok || now-u > 30*86400*1000 {
-				delete(blob, k)
+		if removeIdx >= 0 {
+			ts = append(ts[:removeIdx], ts[removeIdx+1:]...)
+		}
+		if len(ts) == 0 {
+			delete(blob, sid)
+		} else {
+			arr := make([]any, len(ts))
+			for i, f := range ts {
+				arr[i] = f
 			}
+			entry["ts"] = arr
+			entry["updated"] = float64(time.Now().UnixMilli())
+			blob[sid] = entry
 		}
 		_ = dlKvSave(app, dlKVSubmit, blob)
 		res := out()
@@ -1130,7 +1200,7 @@ func dlSubmitLimits(app *App) map[string]any {
 			if cfg != nil {
 				cfgv = cfg["maxPerDay"]
 			}
-			return dlPickNum(cfgv, app.Cfg.Get("SUBMIT_MAX_PER_DAY", ""), 6)
+			return dlPickNum(cfgv, app.Cfg.Get("SUBMIT_MAX_PER_DAY", ""), 8)
 		}(),
 	}
 }
