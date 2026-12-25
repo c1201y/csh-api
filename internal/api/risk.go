@@ -447,10 +447,18 @@ func riskSignalCap(name string) int {
 	return 40
 }
 
+// riskSignalCount 取单个 reason 的命中次数：存储结构为 entry map（含 n），也兼容纯数字。
+func riskSignalCount(v any) float64 {
+	if m := riskMap(v); m != nil {
+		return riskNum(m["n"], 0)
+	}
+	return riskNum(v, 0)
+}
+
 func riskScoreCap(reasons map[string]any) int {
 	total := 0
 	for k, v := range reasons {
-		if _, ok := riskWeights[k]; ok && riskNum(v, 0) > 0 {
+		if _, ok := riskWeights[k]; ok && riskSignalCount(v) > 0 {
 			total += riskSignalCap(k)
 		}
 	}
@@ -2666,16 +2674,20 @@ func (a *App) runGuards(c *RequestContext) bool {
 			Score: 100, Reason: fmt.Sprintf("honeypot-preban:%d次:no-ua", riskInt(hpRec["hits"], 1)),
 			Src: "honeypot", Signals: []string{"honeypot_hits"}, Audit: true,
 		}
-		riskIpBanApply(a, c.IP, opts, cfg)
-		liveSignals := map[string]string{}
-		for k, v := range preRisk {
-			liveSignals[k] = v
+		rec := riskIpBanApply(a, c.IP, opts, cfg)
+		if rec != nil && rec["skipped"] == nil {
+			liveSignals := map[string]string{}
+			for k, v := range preRisk {
+				liveSignals[k] = v
+			}
+			for k, v := range mlSignals {
+				liveSignals[k] = v
+			}
+			riskObserve(a, c, liveSignals, infoToSignals(info), false)
+			riskIpBanResponse(c, rec)
+			return true
 		}
-		for k, v := range mlSignals {
-			liveSignals[k] = v
-		}
-		riskObserve(a, c, liveSignals, infoToSignals(info), false)
-		return true
+		// 允许名单等跳过封禁时继续放行，不吞请求。
 	}
 	// 14. HP netban: net observe/evaluate is best-effort, do not block on error.
 	if hpRec != nil && cfg.NetOn {
@@ -2694,12 +2706,16 @@ func (a *App) runGuards(c *RequestContext) bool {
 		}
 		if verdict := riskLiveVerdict(c, liveSignals, model, mlScore, cfg); verdict != nil {
 			sigs, _ := verdict["signals"].([]string)
-			riskIpBanApply(a, c.IP, riskBanOpts{
+			rec := riskIpBanApply(a, c.IP, riskBanOpts{
 				Score: riskInt(verdict["score"], 100), Reason: riskStr(verdict["reason"]),
 				Src: "ml", Signals: sigs, Audit: true,
 			}, cfg)
 			riskObserve(a, c, liveSignals, infoToSignals(info), false)
-			return true
+			if rec != nil && rec["skipped"] == nil {
+				riskIpBanResponse(c, rec)
+				return true
+			}
+			// 允许名单等跳过封禁时继续放行，不吞请求。
 		}
 	}
 	// 16. License guard.
