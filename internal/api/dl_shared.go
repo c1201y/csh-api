@@ -349,6 +349,8 @@ func dlKvSave(app *App, key string, value any) error {
 
 func dlKvUpdate(app *App, key string, update func(any) (any, bool)) (any, bool) {
 	// Go port of kvUpdate's per-key serialized chain.
+	unlock := lockKVKey(key)
+	defer unlock()
 	cur := dlKvJson(app, key)
 	next, ok := update(cur)
 	if !ok || next == nil {
@@ -365,10 +367,17 @@ func dlAlive(v any) bool {
 	if m == nil {
 		return false
 	}
-	if e, ok := dlFinite(m["_exp"]); ok && e <= float64(time.Now().UnixMilli()) {
-		return false
+	// 与 Worker alive() 一致：没有 _exp（或非数值）表示永不过期；
+	// 之前把缺失的 _exp 当成已过期，导致 gate:q / gate:m 记录每次都被重置。
+	raw, exists := m["_exp"]
+	if !exists || raw == nil {
+		return true
 	}
-	return true
+	e, ok := dlFinite(raw)
+	if !ok || e <= 0 {
+		return true
+	}
+	return e > float64(time.Now().UnixMilli())
 }
 
 func dlGateDay() string {
@@ -613,6 +622,8 @@ func MigrateLegacyFileRegistry(app *App) int {
 	if app == nil || app.KV == nil {
 		return 0
 	}
+	unlock := lockKVKey(dlKVFiles)
+	defer unlock()
 	legacyKeys, err := app.KV.List("gate:files:")
 	if err != nil || len(legacyKeys) == 0 {
 		return 0
@@ -685,6 +696,9 @@ func dlRegistryOp(app *App, payload map[string]any) map[string]any {
 	if app == nil || app.KV == nil {
 		return nil
 	}
+	// 登记表整张 map 是读改写，必须串行化，否则并发上传/登记会互相覆盖
+	unlock := lockKVKey(dlKVFiles)
+	defer unlock()
 	op := dlStr(payload["op"])
 	out := func() map[string]any { return map[string]any{"ok": true} }
 

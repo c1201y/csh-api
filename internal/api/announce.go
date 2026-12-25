@@ -13,8 +13,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+// annMu 串行化课堂喊话的 KV 读改写（每个来源限速、配对设备表、消息已读表）。
+var annMu sync.Mutex
 
 const (
 	annTTLSecDefault   = 180
@@ -199,6 +203,8 @@ type annResult struct {
 }
 
 func (a *App) annSend(p map[string]any) annResult {
+	annMu.Lock()
+	defer annMu.Unlock()
 	now := time.Now().UnixMilli()
 	cfg := a.announceCfg()
 	pairCode := annStr(p["pairCode"])
@@ -300,6 +306,8 @@ func annDeviceTS(v any) int64 {
 }
 
 func (a *App) annPoll(p map[string]any) annResult {
+	annMu.Lock()
+	defer annMu.Unlock()
 	now := time.Now().UnixMilli()
 	cfg := a.announceCfg()
 	pairCode := annStr(p["pairCode"])

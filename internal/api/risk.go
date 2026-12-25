@@ -896,6 +896,8 @@ func riskIndexMerge(a *App, item map[string]any, now int64) {
 		return
 	}
 	key := "lic:risk:index"
+	unlock := lockKVKey(key)
+	defer unlock()
 	doc := riskKvJson(a.KV, key)
 	if doc == nil {
 		doc = map[string]any{}
@@ -956,6 +958,8 @@ func riskApply(a *App, kind, key, id string, signals map[string]string, meta map
 		prefix = "lic:risk:i:"
 	}
 	storageKey := prefix + key
+	unlock := lockKVKey(storageKey)
+	defer unlock()
 	rec := riskKvJson(a.KV, storageKey)
 	if rec == nil {
 		rec = map[string]any{"s": 0, "at": now, "r": map[string]any{}, "hits": 0}
@@ -1809,6 +1813,8 @@ func riskAudit(a *App, action string, detail any) {
 	} else {
 		item["detail"] = map[string]any{"text": riskStr(detail)[:min(240, len(riskStr(detail)))]}
 	}
+	unlock := lockKVKey("cfg:audit")
+	defer unlock()
 	doc := riskKvJson(a.KV, "cfg:audit")
 	items := []any{}
 	if doc != nil {
@@ -1847,6 +1853,8 @@ func riskIpTrustSet(a *App, ip string, hours int, by, reason string) int64 {
 	}
 	riskKvSave(a.KV, "lic:risk:trust:"+hash, rec)
 	// index
+	unlockIdx := lockKVKey("lic:risk:trust:idx")
+	defer unlockIdx()
 	idx := riskKvJson(a.KV, "lic:risk:trust:idx")
 	items := []any{}
 	if idx != nil {
@@ -1883,6 +1891,8 @@ func riskIpTrustClear(a *App, ip string) bool {
 	hash := riskIpHash(ip)
 	had := riskKvJson(a.KV, "lic:risk:trust:"+hash) != nil
 	riskKvDelete(a.KV, "lic:risk:trust:"+hash)
+	unlockIdx := lockKVKey("lic:risk:trust:idx")
+	defer unlockIdx()
 	idx := riskKvJson(a.KV, "lic:risk:trust:idx")
 	if idx != nil {
 		items := []any{}
@@ -1957,6 +1967,8 @@ func riskIpBanApply(a *App, ip string, opts riskBanOpts, cfg *riskCfg) map[strin
 	now := riskNow()
 	hash := riskIpHash(ip)
 	key := "lic:banip:" + hash
+	unlockKey := lockKVKey(key)
+	defer unlockKey()
 	prev := riskKvJson(a.KV, key)
 	lv := 0
 	if prev != nil && now-int64(riskNum(prev["at"], 0)) < 7*86400000 {
@@ -2022,6 +2034,8 @@ func riskIpBanApply(a *App, ip string, opts riskBanOpts, cfg *riskCfg) map[strin
 	}
 	riskKvSave(a.KV, key, rec)
 	// index
+	unlockIdx := lockKVKey("lic:banip:idx")
+	defer unlockIdx()
 	idx := riskKvJson(a.KV, "lic:banip:idx")
 	items := []any{}
 	if idx != nil {
@@ -2084,6 +2098,8 @@ func riskIpBanClear(a *App, ip string, by string) bool {
 		riskBanCacheRec = nil
 	}
 	riskBanCacheMu.Unlock()
+	unlockIdx := lockKVKey("lic:banip:idx")
+	defer unlockIdx()
 	idx := riskKvJson(a.KV, "lic:banip:idx")
 	if idx != nil {
 		for _, v := range riskSlice(idx["items"]) {
@@ -2167,6 +2183,8 @@ func riskHpHit(a *App, ip string, opts map[string]any) map[string]any {
 	}
 	now := riskNow()
 	key := "lic:risk:hp:" + riskIpHash(ip)
+	unlockKey := lockKVKey(key)
+	defer unlockKey()
 	rec := riskKvJson(a.KV, key)
 	hits := 0
 	first := now
@@ -2186,6 +2204,8 @@ func riskHpHit(a *App, ip string, opts map[string]any) map[string]any {
 	until := last + 3*86400000
 	rec = map[string]any{"ip": ip, "hits": hits, "first": first, "last": last, "until": until, "_exp": until}
 	riskKvSave(a.KV, key, rec)
+	unlockIdx := lockKVKey("lic:risk:hp:idx")
+	defer unlockIdx()
 	idx := riskKvJson(a.KV, "lic:risk:hp:idx")
 	items := []any{}
 	if idx != nil {
@@ -2252,6 +2272,8 @@ func riskRepAdd(a *App, ip string, weight int, kind string) {
 	now := riskNow()
 	hash := riskIpHash(ip)
 	key := "lic:risk:rep:" + hash
+	unlockKey := lockKVKey(key)
+	defer unlockKey()
 	rec := riskKvJson(a.KV, key)
 	base := 0.0
 	kinds := map[string]any{}
@@ -2270,6 +2292,8 @@ func riskRepAdd(a *App, ip string, weight int, kind string) {
 	rec = map[string]any{"ip": ip, "s": base, "at": now, "kinds": kinds, "n": n, "_exp": now + 30*86400000}
 	riskKvSave(a.KV, key, rec)
 	if n <= 3 || n%5 == 0 || (base >= 30 && base-float64(weight) < 30) || (base >= 60 && base-float64(weight) < 60) {
+		unlockIdx := lockKVKey("lic:risk:rep:idx")
+		defer unlockIdx()
 		idx := riskKvJson(a.KV, "lic:risk:rep:idx")
 		items := []any{}
 		if idx != nil {

@@ -409,6 +409,8 @@ func riskLicRecordActivation(kv riskKvStore, device, tail string, serial int, bu
 		return
 	}
 	now := riskNow()
+	unlockCode := lockKVKey("lic:c:idx")
+	defer unlockCode()
 	idx := riskKvJson(kv, "lic:c:idx")
 	if idx == nil {
 		idx = map[string]any{}
@@ -444,6 +446,8 @@ func riskLicRecordActivation(kv riskKvStore, device, tail string, serial int, bu
 	}
 	riskKvSave(kv, "lic:c:idx", idx)
 
+	unlockDev := lockKVKey("lic:dev:idx")
+	defer unlockDev()
 	devIdx := riskKvJson(kv, "lic:dev:idx")
 	if devIdx == nil {
 		devIdx = map[string]any{}
@@ -534,6 +538,8 @@ func riskRepCheck(kv riskKvStore, device string, tier *repTier, path string, S m
 	day := riskGateDay(now)
 	minute := now / 60000
 	key := "lic:rep:" + device + ":" + day
+	unlock := lockKVKey(key)
+	defer unlock()
 	rec := riskKvJson(kv, key)
 	if rec == nil || riskStr(rec["day"]) != day {
 		rec = map[string]any{"day": day, "m": minute, "mn": 0, "n": 0}
@@ -570,6 +576,8 @@ func riskRepLogEvent(kv riskKvStore, device string, ev map[string]any) {
 	}
 	now := riskNow()
 	key := "lic:ev:" + device
+	unlock := lockKVKey(key)
+	defer unlock()
 	rec := riskKvJson(kv, key)
 	events := []any{}
 	prevKind := ""
@@ -660,17 +668,20 @@ func (a *App) handleLicenseActivate(c *RequestContext) {
 	now := riskNow()
 	tryKey := "lic:try:" + riskGateDay(now) + ":" + srcHash
 	if kv != nil {
+		unlockTry := lockKVKey(tryKey)
 		rec := riskKvJson(kv, tryKey)
 		if rec == nil {
 			rec = map[string]any{"day": riskGateDay(now), "n": 0}
 		}
 		if riskInt(rec["n"], 0) >= tryLimit {
+			unlockTry()
 			a.jsonResponse(c, http.StatusTooManyRequests, errBody("今日激活尝试次数过多，请明天再试或把设备码发给开发者。"))
 			return
 		}
 		rec["n"] = riskInt(rec["n"], 0) + 1
 		rec["_exp"] = now + 36*3600000
 		riskKvSave(kv, tryKey, rec)
+		unlockTry()
 	}
 
 	check := riskLicVerifyCode(a, code)
@@ -705,6 +716,7 @@ func (a *App) handleLicenseActivate(c *RequestContext) {
 	if kv != nil && maxDevices > 0 {
 		codeHash := cshcrypto.SHA256Hex([]byte(code))[:16]
 		key := "lic:cu:" + codeHash
+		unlockBind := lockKVKey(key)
 		rec := riskKvJson(kv, key)
 		bound := []string{}
 		if rec != nil {
@@ -721,6 +733,7 @@ func (a *App) handleLicenseActivate(c *RequestContext) {
 			}
 		}
 		if newDev && len(bound) >= maxDevices {
+			unlockBind()
 			a.jsonResponse(c, http.StatusConflict, map[string]any{
 				"error": fmt.Sprintf("这个激活码已绑定 %d 台设备（上限 %d 台）。换机请把设备码 %s 发给开发者申请解绑。", len(bound), maxDevices, device),
 				"code":  "csh_code_exhausted", "bound": len(bound), "limit": maxDevices,
@@ -731,6 +744,7 @@ func (a *App) handleLicenseActivate(c *RequestContext) {
 			bound = append(bound, devHash)
 			riskKvSave(kv, key, map[string]any{"d": bound, "at": now, "_exp": now + 400*86400000})
 		}
+		unlockBind()
 	}
 
 	licDays := int(math.Max(1, riskNum(S["licDays"], 365)))

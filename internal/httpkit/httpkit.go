@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -98,15 +99,20 @@ func Query(r *http.Request, name string) string {
 }
 
 // DeviceID extracts the device ID from the canonical headers, mirroring
-// deviceIdOf(request) in the original code.
+// deviceIdOf(request) in the original Worker: only x-csh-did / x-csh-device,
+// and the value must be 16-64 hex characters.
 func DeviceID(r *http.Request) string {
-	for _, name := range []string{"X-CSH-Did", "X-CSH-Device", "X-Device-Id", "X-CSH-Device-Id", "device-id"} {
-		if v := strings.TrimSpace(r.Header.Get(name)); v != "" {
-			return v
-		}
+	raw := strings.TrimSpace(r.Header.Get("x-csh-did"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.Header.Get("x-csh-device"))
 	}
-	return ""
+	if !deviceIDRe.MatchString(raw) {
+		return ""
+	}
+	return raw
 }
+
+var deviceIDRe = regexp.MustCompile(`(?i)^[0-9a-f]{16,64}$`)
 
 // BearerToken extracts a Bearer token or the X-CSH-Token header.
 func BearerToken(r *http.Request) string {

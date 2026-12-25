@@ -58,7 +58,7 @@ func (a *App) handleIcon(c *RequestContext) {
 	if c.Method == http.MethodHead {
 		method = http.MethodHead
 	}
-	relay, err := dlRelayOpen(a, key, method, dlHeader(c.R, "Range"), "relay")
+	relay, err := dlRelayOpenCtx(c.R.Context(), a, key, method, dlHeader(c.R, "Range"), "relay")
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadGateway, errBody("图标服务暂时不可用"))
 		return
@@ -120,9 +120,18 @@ func (a *App) handleIcon(c *RequestContext) {
 		return
 	}
 
-	body, err := readRelayAll(relay)
+	// 未声明 Content-Length（或声明值不可信）时也限制读取上限，避免把超大对象读进内存
+	var body []byte
+	if relay.body != nil {
+		body, err = io.ReadAll(io.LimitReader(relay.body, int64(dlIconMaxBytes)+1))
+		_ = relay.body.Close()
+	}
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadGateway, errBody("图标服务暂时不可用"))
+		return
+	}
+	if float64(len(body)) > dlIconMaxBytes {
+		a.jsonResponse(c, http.StatusRequestEntityTooLarge, errBody("图标文件过大"))
 		return
 	}
 	sniffed := dlSniffImage(body)
@@ -138,14 +147,6 @@ func (a *App) handleIcon(c *RequestContext) {
 	}
 	c.W.WriteHeader(relay.status)
 	_, _ = c.W.Write(body)
-}
-
-func readRelayAll(relay *dlRelay) ([]byte, error) {
-	defer relay.close()
-	if relay.body == nil {
-		return []byte{}, nil
-	}
-	return io.ReadAll(relay.body)
 }
 
 // ---- preview helpers -----------------------------------------------------
@@ -240,7 +241,7 @@ func (a *App) handlePreview(c *RequestContext) {
 		return
 	}
 
-	relay, err := dlRelayOpen(a, key, method, rangeHeader, "relay")
+	relay, err := dlRelayOpenCtx(c.R.Context(), a, key, method, rangeHeader, "relay")
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadGateway, errBody("预览图服务暂时不可用"))
 		return
@@ -292,7 +293,7 @@ func (a *App) handlePreview(c *RequestContext) {
 	if method == http.MethodGet && relay.status == http.StatusOK {
 		initial, _ = dlReadPreviewPrefix(relay)
 	} else {
-		prefixRelay, perr := dlRelayOpen(a, key, http.MethodGet, "bytes=0-11", "relay")
+		prefixRelay, perr := dlRelayOpenCtx(c.R.Context(), a, key, http.MethodGet, "bytes=0-11", "relay")
 		if perr == nil && prefixRelay != nil && prefixRelay.hasStream &&
 			(prefixRelay.status == http.StatusOK || prefixRelay.status == http.StatusPartialContent) {
 			if probed, ok := dlReadPreviewPrefix(prefixRelay); ok {

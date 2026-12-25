@@ -167,6 +167,10 @@ func (a *App) ossSignGate(src string, size float64) map[string]any {
 	day := gateDayKey()
 	ipKey := "sg:" + day + ":" + src
 	globalKey := "sg:" + day + ":__global__"
+	unlockIP := lockKVKey(ipKey)
+	defer unlockIP()
+	unlockGlobal := lockKVKey(globalKey)
+	defer unlockGlobal()
 	perIP := a.Cfg.Int("SIGN_PER_IP_PER_DAY", 20)
 	globalLimit := a.Cfg.Int("SIGN_GLOBAL_PER_DAY", 3000)
 	globalBytes := int64(a.Cfg.Int("SIGN_GLOBAL_BYTES_PER_DAY", 20*1024*1024*1024))
@@ -258,6 +262,8 @@ func (a *App) handleMirrorSign(c *RequestContext) {
 func (a *App) mirrorSignGate(srcHash string) map[string]any {
 	day := gateDayKey()
 	key := "gate:ms:" + day
+	unlock := lockKVKey(key)
+	defer unlock()
 	rec := map[string]any{}
 	if v, ok := a.KV.Get(key); ok {
 		_ = json.Unmarshal([]byte(v), &rec)

@@ -438,6 +438,8 @@ func (a *App) healthRecord(snapshot map[string]any) map[string]any {
 	now := time.Now().UnixMilli()
 	day := statusDayKey(now)
 	key := "gate:day:" + day
+	unlock := lockKVKey(key)
+	defer unlock()
 	rec := a.statusKvJSON(key)
 	if rec == nil {
 		rec = map[string]any{

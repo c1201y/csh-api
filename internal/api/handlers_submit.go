@@ -605,7 +605,7 @@ func (a *App) handleSubmit(c *RequestContext) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			isPreview := strings.HasPrefix(key, "preview/")
-			relay, err := dlRelayOpen(a, key, http.MethodHead, "", "relay")
+			relay, err := dlRelayOpenCtx(c.R.Context(), a, key, http.MethodHead, "", "relay")
 			if err != nil || (relay == nil || !relay.hasStream) {
 				if isPreview {
 					probes[idx] = probeResult{key: key, reason: "HEAD 无响应"}

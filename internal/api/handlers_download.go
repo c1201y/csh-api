@@ -5,10 +5,12 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"sort"
@@ -181,20 +183,44 @@ func dlPresignGet(app *App, key string, expires int, fileName string) (string, e
 	return "https://" + host + "/" + encKey + "?" + canonicalQuery + "&x-oss-signature=" + signature, nil
 }
 
+// dlStreamHTTPClient 用于下载/图标流式响应：不设总时长（大文件/慢速客户端可超过 30s），
+// 仅在建连与等待响应头阶段设超时，避免把流式 body 中途掐断。
+var dlStreamHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	},
+}
+
 func dlRelayOpen(app *App, key, method, rng, prefer string) (*dlRelay, error) {
+	return dlRelayOpenCtx(context.Background(), app, key, method, rng, prefer)
+}
+
+func dlRelayOpenCtx(ctx context.Context, app *App, key, method, rng, prefer string) (*dlRelay, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	relay := dlRelayHttpBase(app)
 	if prefer == "oss" {
 		relay = nil
 	}
 	if relay != nil {
 		path := "/" + dlEncodePath(key)
-		req, err := http.NewRequest(method, relay.base+path, nil)
+		req, err := http.NewRequestWithContext(ctx, method, relay.base+path, nil)
 		if err == nil {
 			req.Header.Set("X-Api-Key", relay.token)
 			if rng != "" {
 				req.Header.Set("Range", rng)
 			}
-			res, err := app.HTTPClient.Do(req)
+			res, err := dlStreamHTTPClient.Do(req)
 			if err == nil {
 				if res.StatusCode < 300 || res.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 					return dlWrapUpstream(res, method), nil
@@ -207,14 +233,14 @@ func dlRelayOpen(app *App, key, method, rng, prefer string) (*dlRelay, error) {
 	if err != nil {
 		return &dlRelay{status: http.StatusServiceUnavailable, text: "下载服务未配置"}, nil
 	}
-	req, err := http.NewRequest(method, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
 	if err != nil {
 		return &dlRelay{status: http.StatusBadGateway, text: "存储暂不可用"}, nil
 	}
 	if rng != "" {
 		req.Header.Set("Range", rng)
 	}
-	res, err := app.HTTPClient.Do(req)
+	res, err := dlStreamHTTPClient.Do(req)
 	if err != nil {
 		return &dlRelay{status: http.StatusBadGateway, text: "存储暂不可用"}, nil
 	}
@@ -556,6 +582,8 @@ func dlGateQuota(app *App, name string, limit float64) map[string]any {
 	if len(key) > 80 {
 		key = key[:80]
 	}
+	unlock := lockKVKey(key)
+	defer unlock()
 	rec := dlMap(dlKvJson(app, key))
 	if rec == nil || !dlAlive(rec) || dlStr(rec["day"]) != day {
 		rec = map[string]any{"day": day, "n": float64(0)}
@@ -895,7 +923,7 @@ func (a *App) handleDl(c *RequestContext) {
 	if mode == "backend" {
 		prefer = "oss"
 	}
-	relay, err := dlRelayOpen(a, key, method, dlHeader(c.R, "Range"), prefer)
+	relay, err := dlRelayOpenCtx(c.R.Context(), a, key, method, dlHeader(c.R, "Range"), prefer)
 	if err != nil || relay == nil {
 		a.jsonResponse(c, http.StatusBadGateway, errBody("下载服务暂时不可用"))
 		return

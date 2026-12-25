@@ -284,6 +284,8 @@ func (a *App) handleAdminLogin(c *RequestContext) {
 	now := riskNow()
 	src := cshcrypto.SHA256Hex([]byte(c.IP))[:24]
 	failKey := "adm:fail:" + src
+	unlockFail := lockKVKey(failKey)
+	defer unlockFail()
 	limit := max(1, riskInt(riskSetting(S, "admLoginFailLimit", 10), 10))
 	windowMs := int64(max(60000, riskInt(riskSetting(S, "admLoginFailWindowMin", 30), 30)*60000))
 	failRec := map[string]any{}
@@ -2457,6 +2459,8 @@ func (a *App) handleAdminSettingsSave(c *RequestContext) {
 	if !ok {
 		return
 	}
+	unlock := lockKVKey("cfg:settings")
+	defer unlock()
 	rec := riskKvJson(a.KV, "cfg:settings")
 	next := map[string]any{}
 	if rec != nil {
