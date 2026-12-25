@@ -207,6 +207,9 @@ func main() {
 			Timeout:   30 * time.Second,
 		},
 	}
+	if n := api.MigrateLegacyFileRegistry(app); n > 0 {
+		log.Printf("csh-api: migrated %d legacy gate:files:<key> records into gate:files", n)
+	}
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// /healthz is answered by the adapter, before any business handler.

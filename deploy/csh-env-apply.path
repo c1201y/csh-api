@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch csh-api env change queue
+
+[Path]
+PathExistsGlob=/var/lib/csh-backend/env-queue/*.json
+Unit=csh-env-apply.service
+
+[Install]
+WantedBy=paths.target

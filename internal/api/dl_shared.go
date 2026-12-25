@@ -607,6 +607,76 @@ func dlFileName(key, override string) string {
 	return clean
 }
 
+// MigrateLegacyFileRegistry 把旧版 oss-sign 误写到 gate:files:<key> 单键的记录
+// 并入统一登记表 gate:files（并修正 gate:meta 计数），随后清理这些单键。幂等，启动时调用。
+func MigrateLegacyFileRegistry(app *App) int {
+	if app == nil || app.KV == nil {
+		return 0
+	}
+	legacyKeys, err := app.KV.List("gate:files:")
+	if err != nil || len(legacyKeys) == 0 {
+		return 0
+	}
+	files := dlMap(dlKvJson(app, dlKVFiles))
+	if files == nil {
+		files = map[string]any{}
+	}
+	meta := dlMap(dlKvJson(app, dlKVMeta))
+	if meta == nil {
+		meta = map[string]any{"files": float64(0), "icons": float64(0), "pending": float64(0)}
+	}
+	migrated := 0
+	metaDirty := false
+	var toDelete []string
+	for _, kvKey := range legacyKeys {
+		if !strings.HasPrefix(kvKey, "gate:files:") {
+			continue
+		}
+		rec := dlMap(dlKvJson(app, kvKey))
+		if rec == nil {
+			toDelete = append(toDelete, kvKey)
+			continue
+		}
+		key := dlStr(rec["key"])
+		if key == "" {
+			key = strings.TrimPrefix(kvKey, "gate:files:")
+		}
+		if key != "" {
+			if _, exists := files[key]; !exists {
+				r := dlCopyMap(rec)
+				r["key"] = key
+				files[key] = r
+				migrated++
+				if dlNum(r["deleted"]) == 0 {
+					meta["files"] = dlNum(meta["files"]) + 1
+					if dlStr(r["origin"]) == "icon" {
+						meta["icons"] = dlNum(meta["icons"]) + 1
+					}
+					if dlNum(r["claimed"]) == 0 && dlNum(r["synced"]) == 0 {
+						meta["pending"] = dlNum(meta["pending"]) + 1
+					}
+					metaDirty = true
+				}
+			}
+		}
+		toDelete = append(toDelete, kvKey)
+	}
+	if migrated > 0 {
+		if err := dlKvSave(app, dlKVFiles, files); err != nil {
+			// 写入失败时保留单键，下次启动重试，避免记录丢失
+			return 0
+		}
+	}
+	for _, k := range toDelete {
+		_ = app.KV.Delete(k)
+	}
+	if metaDirty {
+		meta["updated"] = float64(time.Now().UnixMilli())
+		_ = dlKvSave(app, dlKVMeta, meta)
+	}
+	return migrated
+}
+
 // ---- registry protocol ---------------------------------------------------
 
 // dlRegistryOp implements registryOp over the file-backed KV: since there is no

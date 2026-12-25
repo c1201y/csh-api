@@ -2236,7 +2236,7 @@ func (a *App) handleAdminEnvGet(c *RequestContext) {
 	}
 	values := riskParseEnvFile(riskEnvFilePath())
 	if len(values) == 0 {
-		admJson(c.W, http.StatusInternalServerError, errBody("读不到 env 文件（sudo 辅助脚本不可用）"), nil)
+		admJson(c.W, http.StatusInternalServerError, errBody("读不到 env 文件（请检查 /etc/csh-backend/csh-api.env 权限：服务用户需能读取，如 root:csh-env 0640 且服务用户属于 csh-env 组）"), nil)
 		return
 	}
 	keys := make([]string, 0, len(values))

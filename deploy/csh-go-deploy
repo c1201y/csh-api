@@ -57,10 +57,16 @@ else
   log "SQLite DB already exists, skipping migration"
 fi
 
-# Ensure env-queue is writable under ProtectSystem=strict.
+# Ensure env-queue is writable under ProtectSystem=strict, and env file readable by cshapi.
 mkdir -p /var/lib/csh-backend/env-queue
 chown cshapi:cshapi /var/lib/csh-backend/env-queue
 chmod 750 /var/lib/csh-backend/env-queue
+if [ -f /etc/csh-backend/csh-api.env ]; then
+  getent group csh-env >/dev/null 2>&1 || groupadd -f csh-env 2>/dev/null || true
+  usermod -aG csh-env cshapi 2>/dev/null || true
+  chgrp csh-env /etc/csh-backend/csh-api.env 2>/dev/null || true
+  chmod 640 /etc/csh-backend/csh-api.env 2>/dev/null || true
+fi
 
 # Backup current binaries & units for rollback.
 cp "$GO_DIR/bin/csh-api" "$GO_DIR/bin/csh-api.prev" 2>/dev/null || true
@@ -73,9 +79,17 @@ chown cshapi:cshapi "$GO_DIR/bin/csh-api"
 chown cshstats:cshstats "$GO_DIR/bin/csh-stats"
 install -m 644 "$GO_DIR/src/deploy/csh-api.service" /etc/systemd/system/csh-api.service
 install -m 644 "$GO_DIR/src/deploy/csh-stats.service" /etc/systemd/system/csh-stats.service
+if [ -f "$GO_DIR/src/deploy/csh-env-apply" ]; then
+  sed -i 's/$//' "$GO_DIR/src/deploy/csh-env-apply"
+  install -m 755 "$GO_DIR/src/deploy/csh-env-apply" /usr/local/sbin/csh-env-apply
+fi
+for u in csh-env-apply.path csh-env-apply.service; do
+  [ -f "$GO_DIR/src/deploy/$u" ] && install -m 644 "$GO_DIR/src/deploy/$u" "/etc/systemd/system/$u"
+done
 chown -R cshapi:cshapi "$DB"* 2>/dev/null || true
 systemctl daemon-reload
 systemctl enable --now csh-api csh-stats
+systemctl enable --now csh-env-apply.path >/dev/null 2>&1 || true
 systemctl restart csh-api csh-stats
 
 # Health check with rollback.

@@ -635,6 +635,10 @@ func (a *App) handleDlTicket(c *RequestContext) {
 		return
 	}
 	key := strings.TrimSpace(dlStr(d["key"]))
+	// 兼容直接粘贴数据文件里的 oss://<key> 地址
+	if strings.HasPrefix(key, "oss://") {
+		key = strings.TrimLeft(strings.TrimPrefix(key, "oss://"), "/")
+	}
 	if !dlKeyOk(key) {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("下载地址无效"))
 		return

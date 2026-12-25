@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math"
-	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -19,6 +18,25 @@ import (
 )
 
 var contentTypeRE = regexp.MustCompile(`^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$`)
+
+// randomBase36 生成固定长度的随机 base36 串。用 crypto/rand 直接取字节，
+// 不再对可变长度的 big.Int.Text(36) 做切片（曾因随机数位数不足 panic）。
+func randomBase36(n int) string {
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		ts := strconv.FormatInt(time.Now().UnixNano(), 36)
+		for len(ts) < n {
+			ts = "0" + ts
+		}
+		return ts[len(ts)-n:]
+	}
+	out := make([]byte, n)
+	for i, v := range b {
+		out[i] = alphabet[int(v)%len(alphabet)]
+	}
+	return string(out)
+}
 
 var previewSignTypes = map[string]bool{
 	"image/png": true, "image/jpeg": true, "image/jpg": true, "image/webp": true,
@@ -85,8 +103,7 @@ func (a *App) handleOssSign(c *RequestContext) {
 
 	now := time.Now().UTC()
 	stamp := now.Format("20060102")
-	n, _ := rand.Int(rand.Reader, big.NewInt(1<<30))
-	uniq := strconv.FormatInt(now.UnixMilli(), 36) + "-" + n.Text(36)[:6]
+	uniq := strconv.FormatInt(now.UnixMilli(), 36) + "-" + randomBase36(6)
 	prefix := strings.Trim(env.Get("OSS_PREFIX", "upload"), "/")
 	if isPreview {
 		prefix = "preview"
@@ -123,10 +140,15 @@ func (a *App) handleOssSign(c *RequestContext) {
 	} else if isIcon {
 		origin = "icon"
 	}
-	a.KV.Put("gate:files:"+key, mustJSON(map[string]any{
-		"key": key, "size": size, "name": name, "ctype": contentType,
-		"origin": origin, "fph": fph, "ts": now.UnixMilli(), "deleted": 0,
-	}))
+	// 登记进统一的文件登记表 gate:files（对应原 Worker 的 registryPut）。
+	// 之前误写到 gate:files:<key> 单键，导致 /api/files 与 dl-ticket 查不到。
+	dlRegistryOp(a, map[string]any{
+		"op": "file-put",
+		"record": map[string]any{
+			"key": key, "size": size, "name": name, "ctype": contentType,
+			"origin": origin, "fph": fph, "ts": now.UnixMilli(), "deleted": 0,
+		},
+	})
 
 	orphanMinutes := env.Int("GC_ORPHAN_MINUTES", 15)
 	if isPreview {
