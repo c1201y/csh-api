@@ -486,17 +486,10 @@ func riskBackfillDevices(a *App) bool {
 		return false
 	}
 	now := riskNow()
-	if riskAlive(riskKvJson(a.KV, "lic:dev:backfill"), now) {
+	if bm := riskKvJson(a.KV, "lic:dev:backfill"); bm != nil && bm["_exp"] != nil && riskAlive(bm, now) {
 		return false
 	}
-	idx := riskKvJson(a.KV, "lic:dev:idx")
-	if idx == nil {
-		idx = map[string]any{}
-	}
-	items := riskSlice(idx["items"])
-	if items == nil {
-		items = []any{}
-	}
+	items := riskDevIdxLoad(a.KV)
 	existing := map[string]bool{}
 	for _, item := range items {
 		if m := riskMap(item); m != nil {
@@ -520,8 +513,7 @@ func riskBackfillDevices(a *App) bool {
 			"build": riskStr(rec["build"]), "ver": riskStr(rec["ver"]),
 		})
 	}
-	idx["items"] = items
-	riskKvSave(a.KV, "lic:dev:idx", idx)
+	riskKvSave(a.KV, "lic:dev:idx", items)
 	riskKvSave(a.KV, "lic:dev:backfill", map[string]any{"at": now, "n": scanned, "_exp": now + 7*86400000})
 	return true
 }
@@ -535,11 +527,7 @@ func (a *App) handleAdminDevices(c *RequestContext) {
 	}
 	backfilled := riskBackfillDevices(a)
 	now := riskNow()
-	devIdx := riskKvJson(a.KV, "lic:dev:idx")
-	devices := riskSlice(devIdx["items"])
-	if devices == nil {
-		devices = []any{}
-	}
+	devices := riskDevIdxLoad(a.KV)
 	live := map[string]any{}
 	if l := riskKvJson(a.KV, "dev:live"); l != nil {
 		for k, v := range l {
@@ -670,13 +658,13 @@ func (a *App) handleAdminBan(c *RequestContext) {
 	riskKvSave(a.KV, "lic:ban:"+device, map[string]any{
 		"at": now, "until": until, "reason": reason, "by": riskAdmUser(a),
 	})
-	if idx := riskKvJson(a.KV, "lic:dev:idx"); idx != nil {
-		for _, item := range riskSlice(idx["items"]) {
+	if devs := riskDevIdxLoad(a.KV); len(devs) > 0 {
+		for _, item := range devs {
 			if m := riskMap(item); m != nil && riskStr(m["d"]) == device {
 				m["b"] = until
 			}
 		}
-		riskKvSave(a.KV, "lic:dev:idx", idx)
+		riskKvSave(a.KV, "lic:dev:idx", devs)
 	}
 	riskAudit(a, "ban", map[string]any{"device": device, "until": until, "reason": reason})
 	admJson(c.W, http.StatusOK, map[string]any{"ok": true, "device": device, "until": until}, nil)
@@ -703,13 +691,13 @@ func (a *App) handleAdminUnban(c *RequestContext) {
 		return
 	}
 	riskKvDelete(a.KV, "lic:ban:"+device)
-	if idx := riskKvJson(a.KV, "lic:dev:idx"); idx != nil {
-		for _, item := range riskSlice(idx["items"]) {
+	if devs := riskDevIdxLoad(a.KV); len(devs) > 0 {
+		for _, item := range devs {
 			if m := riskMap(item); m != nil && riskStr(m["d"]) == device {
 				delete(m, "b")
 			}
 		}
-		riskKvSave(a.KV, "lic:dev:idx", idx)
+		riskKvSave(a.KV, "lic:dev:idx", devs)
 	}
 	riskAudit(a, "unban", map[string]any{"device": device})
 	admJson(c.W, http.StatusOK, map[string]any{"ok": true, "device": device}, nil)

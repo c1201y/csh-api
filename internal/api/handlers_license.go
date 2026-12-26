@@ -70,6 +70,35 @@ func riskKvGet(kv riskKvStore, key string) map[string]any {
 	return v
 }
 
+func riskKvAny(kv riskKvStore, key string) any {
+	if kv == nil {
+		return nil
+	}
+	s, ok := kv.Get(key)
+	if !ok {
+		return nil
+	}
+	var v any
+	if json.Unmarshal([]byte(s), &v) != nil {
+		return nil
+	}
+	return v
+}
+
+// riskDevIdxLoad tolerates both device-index shapes: the bare array written by
+// the Node worker and the {items:[...]} object written by earlier Go builds.
+// It always yields a non-nil slice; write back as an array (Node-compatible).
+func riskDevIdxLoad(kv riskKvStore) []any {
+	items := riskSlice(riskKvAny(kv, "lic:dev:idx"))
+	if items == nil {
+		items = riskSlice(riskKvJson(kv, "lic:dev:idx")["items"])
+	}
+	if items == nil {
+		items = []any{}
+	}
+	return items
+}
+
 func riskKvJson(kv riskKvStore, key string) map[string]any { return riskKvGet(kv, key) }
 
 func riskKvSave(kv riskKvStore, key string, v any) {
@@ -448,14 +477,7 @@ func riskLicRecordActivation(kv riskKvStore, device, tail string, serial int, bu
 
 	unlockDev := lockKVKey("lic:dev:idx")
 	defer unlockDev()
-	devIdx := riskKvJson(kv, "lic:dev:idx")
-	if devIdx == nil {
-		devIdx = map[string]any{}
-	}
-	devs := riskSlice(devIdx["items"])
-	if devs == nil {
-		devs = []any{}
-	}
+	devs := riskDevIdxLoad(kv)
 	row := map[string]any{
 		"d": device, "at": now, "first": now, "tail": tail,
 		"s": serial, "build": build, "ver": version,
@@ -476,9 +498,7 @@ func riskLicRecordActivation(kv riskKvStore, device, tail string, serial int, bu
 	if len(devs) > 500 {
 		devs = devs[:500]
 	}
-	devIdx["items"] = devs
-	devIdx["at"] = now
-	riskKvSave(kv, "lic:dev:idx", devIdx)
+	riskKvSave(kv, "lic:dev:idx", devs)
 }
 
 // ---------- reputation helpers (used by activation and deviceGuard) ----------
