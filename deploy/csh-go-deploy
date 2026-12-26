@@ -1,0 +1,128 @@
+#!/bin/bash
+# Deploy Go csh-api on ECS: backup old Node backend, migrate file KV -> SQLite,
+# install Go binaries + systemd units, health check with rollback.
+set -uo pipefail
+
+GO_DIR=/opt/csh-backend-go
+BACKUP=/root/go-migration-backup
+STATE_DIR=/var/lib/csh-backend/csh-api
+DB=/var/lib/csh-backend/csh-api/state.db
+LOG=/var/log/csh-go-deploy.log
+
+log() { echo "$(date -Is) $*" | tee -a "$LOG"; }
+
+exec 9>/run/csh-go-deploy.lock
+flock -n 9 || { log "another deploy in progress"; exit 1; }
+
+mkdir -p "$BACKUP" "$STATE_DIR" "$(dirname "$LOG")"
+
+# Stop the Node branch poller so it cannot restore the old Node bundle.
+systemctl disable --now csh-api-sync.timer 2>/dev/null || true
+
+# One-time backup of the original Node backend (code + state + env + units).
+if [ ! -f "$BACKUP/.node-backed-up" ]; then
+  log "backing up original Node backend..."
+  STAMP=$(date +%Y%m%d-%H%M%S)
+  tar -czf "$BACKUP/csh-api-node-$STAMP.tgz" --exclude=node_modules -C /opt/csh-backend csh-api
+  tar -czf "$BACKUP/csh-state-$STAMP.tgz" -C /var/lib/csh-backend csh-api
+  tar -czf "$BACKUP/csh-env-$STAMP.tgz" -C /etc csh-backend
+  cp /etc/systemd/system/csh-api.service "$BACKUP/csh-api.service.$STAMP" 2>/dev/null || true
+  cp /usr/local/sbin/csh-api-sync "$BACKUP/csh-api-sync.$STAMP" 2>/dev/null || true
+  touch "$BACKUP/.node-backed-up"
+  log "backup done"
+fi
+
+# Stop services BEFORE replacing binaries (avoids "text file busy" on scp/mv).
+systemctl stop csh-api csh-stats 2>/dev/null || true
+
+# Promote uploaded .new binaries into place.
+if [ -f "$GO_DIR/bin/csh-api.new" ]; then
+  mv -f "$GO_DIR/bin/csh-api.new" "$GO_DIR/bin/csh-api"
+fi
+if [ -f "$GO_DIR/bin/csh-stats.new" ]; then
+  mv -f "$GO_DIR/bin/csh-stats.new" "$GO_DIR/bin/csh-stats"
+fi
+chmod 755 "$GO_DIR/bin/csh-api" "$GO_DIR/bin/csh-stats" 2>/dev/null || true
+test -x "$GO_DIR/bin/csh-api" || { log "missing $GO_DIR/bin/csh-api"; exit 1; }
+
+# Migrate file KV -> SQLite once (skip if DB already exists).
+if [ ! -f "$DB" ]; then
+  log "migrating file KV -> SQLite..."
+  CSH_ENV_FILE=/etc/csh-backend/csh-api.env \
+  CSH_KV_BACKEND=sqlite \
+  CSH_SQLITE_PATH="$DB" \
+  CSH_KV_MIGRATE_FROM="$STATE_DIR/state" \
+    "$GO_DIR/bin/csh-api" -migrate 2>&1 | tee -a "$LOG"
+else
+  log "SQLite DB already exists, skipping migration"
+fi
+
+# Ensure env-queue is writable under ProtectSystem=strict, and env file readable by cshapi.
+mkdir -p /var/lib/csh-backend/env-queue
+chown cshapi:cshapi /var/lib/csh-backend/env-queue
+chmod 750 /var/lib/csh-backend/env-queue
+if [ -f /etc/csh-backend/csh-api.env ]; then
+  getent group csh-env >/dev/null 2>&1 || groupadd -f csh-env 2>/dev/null || true
+  usermod -aG csh-env cshapi 2>/dev/null || true
+  chgrp csh-env /etc/csh-backend/csh-api.env 2>/dev/null || true
+  chmod 640 /etc/csh-backend/csh-api.env 2>/dev/null || true
+fi
+
+# Backup current binaries & units for rollback.
+cp "$GO_DIR/bin/csh-api" "$GO_DIR/bin/csh-api.prev" 2>/dev/null || true
+cp "$GO_DIR/bin/csh-stats" "$GO_DIR/bin/csh-stats.prev" 2>/dev/null || true
+cp /etc/systemd/system/csh-api.service "$GO_DIR/csh-api.service.prev" 2>/dev/null || true
+cp /etc/systemd/system/csh-stats.service "$GO_DIR/csh-stats.service.prev" 2>/dev/null || true
+
+# Install systemd units (binaries already uploaded by workflow).
+chown cshapi:cshapi "$GO_DIR/bin/csh-api"
+chown cshstats:cshstats "$GO_DIR/bin/csh-stats"
+install -m 644 "$GO_DIR/src/deploy/csh-api.service" /etc/systemd/system/csh-api.service
+install -m 644 "$GO_DIR/src/deploy/csh-stats.service" /etc/systemd/system/csh-stats.service
+if [ -f "$GO_DIR/src/deploy/csh-env-apply" ]; then
+  sed -i 's/$//' "$GO_DIR/src/deploy/csh-env-apply"
+  install -m 755 "$GO_DIR/src/deploy/csh-env-apply" /usr/local/sbin/csh-env-apply
+fi
+for u in csh-env-apply.path csh-env-apply.service; do
+  [ -f "$GO_DIR/src/deploy/$u" ] && install -m 644 "$GO_DIR/src/deploy/$u" "/etc/systemd/system/$u"
+done
+chown -R cshapi:cshapi "$DB"* 2>/dev/null || true
+systemctl daemon-reload
+systemctl enable --now csh-api csh-stats
+systemctl enable --now csh-env-apply.path >/dev/null 2>&1 || true
+systemctl restart csh-api csh-stats
+
+# Health check with rollback.
+healthy=0
+for _ in $(seq 1 20); do
+  if curl -fsS --max-time 3 http://127.0.0.1:8787/healthz >/dev/null 2>&1 &&
+     curl -fsS --max-time 3 http://127.0.0.1:8788/healthz >/dev/null 2>&1; then
+    healthy=1
+    break
+  fi
+  sleep 1
+done
+
+if [ "$healthy" != 1 ]; then
+  log "health check failed, rolling back to original Node backend..."
+  systemctl stop csh-api csh-stats
+  NODE_UNIT=$(ls -t "$BACKUP"/csh-api.service.* 2>/dev/null | head -1)
+  if [ -n "$NODE_UNIT" ]; then
+    cp "$NODE_UNIT" /etc/systemd/system/csh-api.service
+    NODE_STATS_UNIT=$(ls -t "$BACKUP"/csh-stats.service.* 2>/dev/null | head -1)
+    [ -n "$NODE_STATS_UNIT" ] && cp "$NODE_STATS_UNIT" /etc/systemd/system/csh-stats.service
+    systemctl daemon-reload
+    systemctl start csh-api csh-stats
+  else
+    [ -f "$GO_DIR/bin/csh-api.prev" ] && cp "$GO_DIR/bin/csh-api.prev" "$GO_DIR/bin/csh-api"
+    [ -f "$GO_DIR/bin/csh-stats.prev" ] && cp "$GO_DIR/bin/csh-stats.prev" "$GO_DIR/bin/csh-stats"
+    [ -f "$GO_DIR/csh-api.service.prev" ] && cp "$GO_DIR/csh-api.service.prev" /etc/systemd/system/csh-api.service
+    [ -f "$GO_DIR/csh-stats.service.prev" ] && cp "$GO_DIR/csh-stats.service.prev" /etc/systemd/system/csh-stats.service
+    systemctl daemon-reload
+    systemctl start csh-api csh-stats
+  fi
+  exit 1
+fi
+
+log "deployed Go csh-api ${GITHUB_SHA:-local} OK"
+systemctl is-active csh-api csh-stats

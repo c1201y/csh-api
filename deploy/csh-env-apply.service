@@ -1,0 +1,5 @@
+[Unit]
+Description=Apply queued csh-api env changes (root)
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/csh-env-apply

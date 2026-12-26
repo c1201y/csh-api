@@ -1,0 +1,11 @@
+[Unit]
+Description=ClassSoftwareHub Go csh-api sync (pull deploy-go-ecs branch)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/csh-go-sync
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

@@ -1,0 +1,145 @@
+#!/bin/bash
+# 从 GitHub deploy-go-ecs 产物分支拉取 Go 后端并部署（pull 模式，无需构建机连接服务器）
+# 由 csh-go-sync.timer 每 2 分钟触发；无新提交直接退出。
+set -uo pipefail
+
+REPO=/opt/csh-go-deploy-src
+REMOTE=https://github.com/c1201y/csh-api.git
+REMOTE_PROXY=https://download.classsoftwarehub.cn:8426/c1201y/csh-api.git
+BRANCH=deploy-go-ecs
+GO_DIR=/opt/csh-backend-go
+INCOMING=/tmp/csh-go-incoming
+STATE=/var/lib/csh-backend-go
+DB=/var/lib/csh-backend/csh-api/state.db
+LOCK=/run/csh-go-sync.lock
+LOG=/var/log/csh-go-sync.log
+
+log() { echo "$(date -Is) $*" >>"$LOG"; }
+
+exec 9>"$LOCK"
+flock -n 9 || exit 0
+
+mkdir -p "$STATE" "$(dirname "$LOG")"
+touch "$LOG"
+
+if [ ! -d "$REPO/.git" ]; then
+  mkdir -p "$REPO"
+  git -C "$REPO" init -q
+  git -C "$REPO" remote add origin "$REMOTE" 2>/dev/null || git -C "$REPO" remote set-url origin "$REMOTE"
+fi
+
+# 优先走日本 8426 中继，回退直连 GitHub
+if ! timeout 45 git -C "$REPO" fetch --quiet --depth 1 "$REMOTE_PROXY" "$BRANCH" 2>>"$LOG"; then
+  if ! timeout 45 git -C "$REPO" fetch --quiet --depth 1 origin "$BRANCH" 2>>"$LOG"; then
+    log "fetch failed (proxy + direct)"
+    exit 1
+  fi
+fi
+
+SHA=$(git -C "$REPO" rev-parse FETCH_HEAD)
+if [ -f "$STATE/deployed-sha" ] && [ "$(cat "$STATE/deployed-sha")" = "$SHA" ]; then
+  exit 0
+fi
+
+rm -rf "$INCOMING"
+mkdir -p "$INCOMING"
+if ! git -C "$REPO" archive FETCH_HEAD | tar -x -C "$INCOMING"; then
+  log "extract failed for $SHA"
+  rm -rf "$INCOMING"
+  exit 1
+fi
+
+# 产物完整性检查（缺任何一个关键文件都拒绝部署）
+for f in csh-api-linux csh-stats-linux go.mod cmd/csh-api/main.go deploy/csh-api.service deploy/csh-stats.service; do
+  if [ ! -f "$INCOMING/$f" ]; then
+    log "invalid artifact for $SHA (missing $f)"
+    rm -rf "$INCOMING"
+    exit 1
+  fi
+done
+
+# 备份当前二进制与单元，健康检查失败时回滚
+ROLBACK=$(mktemp -d)
+cp -a "$GO_DIR/bin/csh-api" "$ROLBACK/csh-api" 2>/dev/null || true
+cp -a "$GO_DIR/bin/csh-stats" "$ROLBACK/csh-stats" 2>/dev/null || true
+cp -a /etc/systemd/system/csh-api.service "$ROLBACK/csh-api.service" 2>/dev/null || true
+cp -a /etc/systemd/system/csh-stats.service "$ROLBACK/csh-stats.service" 2>/dev/null || true
+
+# 停服后替换（避免 text file busy）
+systemctl stop csh-api csh-stats 2>/dev/null || true
+
+mkdir -p "$GO_DIR/src" "$GO_DIR/bin"
+rm -rf "$GO_DIR/src/cmd" "$GO_DIR/src/internal" "$GO_DIR/src/deploy"
+cp -a "$INCOMING/cmd" "$INCOMING/internal" "$INCOMING/deploy" "$GO_DIR/src/"
+cp -a "$INCOMING/go.mod" "$GO_DIR/src/go.mod"
+[ -f "$INCOMING/go.sum" ] && cp -a "$INCOMING/go.sum" "$GO_DIR/src/go.sum"
+install -m 755 -o cshapi -g cshapi "$INCOMING/csh-api-linux" "$GO_DIR/bin/csh-api"
+install -m 755 -o cshstats -g cshstats "$INCOMING/csh-stats-linux" "$GO_DIR/bin/csh-stats"
+if [ -f "$INCOMING/deploy/csh-go-deploy" ]; then
+  sed -i 's/\r$//' "$INCOMING/deploy/csh-go-deploy"
+  install -m 755 "$INCOMING/deploy/csh-go-deploy" /usr/local/sbin/csh-go-deploy
+fi
+install -m 644 "$INCOMING/deploy/csh-api.service" /etc/systemd/system/csh-api.service
+install -m 644 "$INCOMING/deploy/csh-stats.service" /etc/systemd/system/csh-stats.service
+if [ -f "$INCOMING/deploy/csh-env-apply" ]; then
+  sed -i 's/$//' "$INCOMING/deploy/csh-env-apply"
+  install -m 755 "$INCOMING/deploy/csh-env-apply" /usr/local/sbin/csh-env-apply
+fi
+for u in csh-env-apply.path csh-env-apply.service; do
+  [ -f "$INCOMING/deploy/$u" ] && install -m 644 "$INCOMING/deploy/$u" "/etc/systemd/system/$u"
+done
+
+# 后台环境变量编辑前置条件：队列目录归 cshapi 可写；env 文件 root:csh-env 0640 且服务用户属于 csh-env
+mkdir -p /var/lib/csh-backend/env-queue
+chown cshapi:cshapi /var/lib/csh-backend/env-queue 2>/dev/null || true
+chmod 750 /var/lib/csh-backend/env-queue 2>/dev/null || true
+if [ -f /etc/csh-backend/csh-api.env ]; then
+  getent group csh-env >/dev/null 2>&1 || groupadd -f csh-env 2>/dev/null || true
+  id -u cshapi >/dev/null 2>&1 && usermod -aG csh-env cshapi 2>/dev/null || true
+  chgrp csh-env /etc/csh-backend/csh-api.env 2>/dev/null || true
+  chmod 640 /etc/csh-backend/csh-api.env 2>/dev/null || true
+fi
+
+# 首次迁移（SQLite DB 不存在时从 file KV 导入）
+if [ ! -f "$DB" ]; then
+  log "migrating file KV -> SQLite..."
+  CSH_ENV_FILE=/etc/csh-backend/csh-api.env \
+  CSH_KV_BACKEND=sqlite \
+  CSH_SQLITE_PATH="$DB" \
+  CSH_KV_MIGRATE_FROM=/var/lib/csh-backend/csh-api/state \
+    "$GO_DIR/bin/csh-api" -migrate 2>&1 | tee -a "$LOG"
+fi
+chown -R cshapi:cshapi "$DB"* 2>/dev/null || true
+
+systemctl daemon-reload
+systemctl enable --now csh-api csh-stats >/dev/null 2>&1 || true
+systemctl enable --now csh-env-apply.path >/dev/null 2>&1 || true
+systemctl restart csh-api csh-stats
+
+healthy=0
+for _ in $(seq 1 20); do
+  if curl -fsS --max-time 3 http://127.0.0.1:8787/healthz >/dev/null 2>&1 &&
+     curl -fsS --max-time 3 http://127.0.0.1:8788/healthz >/dev/null 2>&1; then
+    healthy=1
+    break
+  fi
+  sleep 1
+done
+
+if [ "$healthy" != 1 ]; then
+  log "health check failed for $SHA, rolling back binaries/units"
+  systemctl stop csh-api csh-stats 2>/dev/null || true
+  [ -f "$ROLBACK/csh-api" ] && install -m 755 -o cshapi -g cshapi "$ROLBACK/csh-api" "$GO_DIR/bin/csh-api"
+  [ -f "$ROLBACK/csh-stats" ] && install -m 755 -o cshstats -g cshstats "$ROLBACK/csh-stats" "$GO_DIR/bin/csh-stats"
+  [ -f "$ROLBACK/csh-api.service" ] && install -m 644 "$ROLBACK/csh-api.service" /etc/systemd/system/csh-api.service
+  [ -f "$ROLBACK/csh-stats.service" ] && install -m 644 "$ROLBACK/csh-stats.service" /etc/systemd/system/csh-stats.service
+  systemctl daemon-reload
+  systemctl start csh-api csh-stats
+  rm -rf "$INCOMING" "$ROLBACK"
+  exit 1
+fi
+
+rm -rf "$INCOMING" "$ROLBACK"
+echo "$SHA" > "$STATE/deployed-sha"
+git -C "$REPO" gc --auto --quiet 2>/dev/null || true
+log "deployed Go csh-api $SHA OK"
