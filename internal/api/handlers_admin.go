@@ -2548,7 +2548,7 @@ func (a *App) handleAdminSettingsGet(c *RequestContext) {
 			value := riskSetting(S, key, nil)
 			def := a.Cfg.Get(key, "")
 			if dv, ok := settingDefaults[key]; ok {
-				if def == nil || def == "" {
+				if def == "" {
 					def = dv
 				}
 				if value == nil || value == "" {
