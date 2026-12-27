@@ -2458,8 +2458,57 @@ var settingMeta = map[string]settingMetaDef{
 	"riskLearnOn": {"自学习", "bool", "", "用人工标注与高置信自动样本做增量更新，带锚点守卫与版本回滚。", nil, nil, nil},
 	"riskLearnMin": {"自动学习最少新增标注", "num", "条", "新增标注达到该数量后，下次巡检触发一次自动学习；手动学习不受限制。", 5, 500, nil},
 	"riskLearnIntervalMin": {"自动学习检查周期", "num", "分钟", "每隔 N 分钟检查一次待学习样本；达到样本阈值且距离上次训练超过最小间隔时才训练。", 1, 1440, nil},
+	"riskDeviceLink": {"设备联动计分", "bool", "", "带设备码的请求与其历史行为联动计分；关闭后设备只按独立信号评估。", nil, nil, nil},
+	"riskWebBanMin": {"主站联动封禁时长", "num", "分钟", "主站面触发封禁的 API 封禁时长。", 1, 1440, nil},
+	"riskWwwBanMin": {"官网联动封禁时长", "num", "分钟", "官网面触发封禁的 API 封禁时长。", 1, 1440, nil},
+	"riskGeneralBan": {"通用面联动封禁", "bool", "", "通用面探测/扫描达到阈值时封禁来源 IP。", nil, nil, nil},
+	"riskGeneralHits": {"通用面失败次数阈值", "num", "次", "通用面探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskGeneralBanMin": {"通用面联动封禁时长", "num", "分钟", "通用面触发封禁的 API 封禁时长。", 1, 1440, nil},
+	"riskNetCcBan": {"CC 攻击联动封禁", "bool", "", "短窗口内多 IP 高频命中判定为 CC 时封禁相关来源。", nil, nil, nil},
+	"riskNetCcMinIps": {"CC 判定最少 IP 数", "num", "个", "窗口内至少这么多来源 IP 同时高频才判定 CC。", 2, 10, nil},
+	"riskNetCcMinHits": {"CC 判定最少命中", "num", "次", "窗口内单 IP 命中达到该次数才计入 CC 判定。", 3, 200, nil},
+	"riskNetCcWindowMin": {"CC 统计窗口", "num", "分钟", "CC 判定的统计窗口长度。", 1, 60, nil},
+	"riskNetCcBanMin": {"CC 联动封禁时长", "num", "分钟", "判定 CC 后相关来源的封禁时长。", 30, 1440, nil},
+	"riskOssMode": {"OSS 面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
+	"riskDlMode": {"下载面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
+	"riskMirrorMode": {"镜像面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
+	"riskSiteMode": {"全站代理面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
+	"riskWebMode": {"主站面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
+	"riskWwwMode": {"官网面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
+	"riskGeneralMode": {"通用面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
+	"riskNetCcMode": {"CC 面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
 }
 
+// settingDefaults：每个设置键的出厂默认值（与 Node 版 SETTING_FIELDS 的 def 回退一致）。
+// 值的优先级：KV 覆盖 > 环境变量 > 这里的默认；GET 用它兜底，避免未改动项显示为空。
+var settingDefaults = map[string]any{
+	"dlDailyLimit": 25, "dlIpDailyCap": 0, "dlTicketMinutes": 15, "dlMode": "auto",
+	"submitMaxPerDay": 6, "submitMaxPending": 3, "submitRequireSource": true,
+	"echoMaxPerDay": 10, "echoMaxLen": 200, "feedbackMaxPerDay": 10,
+	"annTextMax": 100, "annTtlSec": 180, "annRateSec": 10, "annPairDeviceMax": 128, "annNewPairPerIpDay": 100,
+	"repDlTicketMin": 60, "repDlTicketDay": 1200, "repOssSignMin": 40, "repOssSignDay": 800,
+	"repMirrorSignMin": 40, "repMirrorSignDay": 800, "repSubmitMin": 6, "repSubmitDay": 30,
+	"repEchoMin": 20, "repEchoDay": 200, "repFeedbackMin": 10, "repFeedbackDay": 100,
+	"repActivateMin": 10, "repActivateDay": 60,
+	"licEnforce": false, "licEnforceAt": "", "licDays": 365, "licOfficialDays": 30,
+	"licTryPerDay": 30, "licDeviceRegPerIpDay": 500, "licTouchHours": 6,
+	"licLegacyUntil": "", "licBrowserStrict": true, "licCodeMaxDevices": 5,
+	"admSessionHours": 12, "admLoginFailLimit": 10, "admLoginFailWindowMin": 30,
+	"riskMlOn": true, "riskAutoBan": true, "riskMlAct": 0.9,
+	"riskBanBaseMin": 10, "riskBanMaxMin": 60, "riskAllowIps": "",
+	"riskSshBan": true, "riskSshHits": 8, "riskSshInvalidHits": 3, "riskSshBanMin": 60, "riskSshWindowMin": 15,
+	"riskBanMinHits": 3, "riskBanMinPaths": 2, "riskTrustHours": 24,
+	"riskActionLine": 70, "riskThrottleLine": 35, "riskMinEvidence": 2,
+	"riskOssBan": true, "riskOssHits": 4, "riskDlBan": true, "riskDlHits": 8,
+	"riskMirrorBan": true, "riskMirrorHits": 6, "riskSiteBan": true, "riskSiteHits": 6, "riskSiteCriticalHits": 2,
+	"riskDeviceLink": true, "riskLearnOn": true, "riskLearnMin": 20,
+	"riskWebBan": true, "riskWebHits": 6, "riskWebBanMin": 30,
+	"riskWwwBan": true, "riskWwwHits": 6, "riskWwwBanMin": 30,
+	"riskGeneralBan": true, "riskGeneralHits": 8, "riskGeneralBanMin": 60,
+	"riskNetCcBan": true, "riskNetCcMinIps": 4, "riskNetCcMinHits": 24, "riskNetCcWindowMin": 10, "riskNetCcBanMin": 180,
+	"riskSshMode": 1, "riskOssMode": 1, "riskDlMode": 1, "riskMirrorMode": 1, "riskSiteMode": 1,
+	"riskWebMode": 1, "riskWwwMode": 1, "riskGeneralMode": 1, "riskNetCcMode": 1,
+}
 var riskSettingGroups = []struct {
 	ID, Title string
 	Keys      []string
@@ -2496,8 +2545,19 @@ func (a *App) handleAdminSettingsGet(c *RequestContext) {
 		fields := []any{}
 		for _, key := range g.Keys {
 			_, overridden := overrides[key]
-			value := riskSetting(S, key, "")
+			value := riskSetting(S, key, nil)
 			def := a.Cfg.Get(key, "")
+			if dv, ok := settingDefaults[key]; ok {
+				if def == nil || def == "" {
+					def = dv
+				}
+				if value == nil || value == "" {
+					value = dv
+				}
+			}
+			if value == nil {
+				value = ""
+			}
 			fm := map[string]any{
 				"key": key, "label": key, "type": "text", "unit": "", "min": nil, "max": nil,
 				"options": nil, "hint": "", "value": value, "def": def, "overridden": overridden,
