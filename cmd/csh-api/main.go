@@ -134,7 +134,12 @@ func accessLogger(next http.Handler, mode string) http.Handler {
 }
 
 // sensitivePath：变更/授权/管理类路径即使成功也逐条记录，便于审计回溯。
+// 例外：机器高频轮询/摄取（喊话轮询、蜜罐摄取）成功不逐条，失败仍按 4xx/5xx 记录。
 func sensitivePath(p string) bool {
+	switch p {
+	case "/api/announce/poll", "/api/admin/honeypot-intake":
+		return false
+	}
 	for _, pre := range []string{"/api/admin", "/api/submit", "/api/oss-put", "/api/oss-sign",
 		"/api/lic", "/api/echocave", "/api/feedback", "/api/announce", "/api/dl-ticket", "/api/contribute"} {
 		if strings.HasPrefix(p, pre) {
