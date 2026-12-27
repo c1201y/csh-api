@@ -8,6 +8,12 @@ import (
 // ServeHTTP is the main API router. Route ordering matches routeRequest() in
 // the original [[default]].js: admin routes first, then client API routes.
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Public GitHub contribution routes have their own session and exact-origin CORS.
+	if r.URL.Path == contributionPrefix || strings.HasPrefix(r.URL.Path, contributionPrefix+"/") {
+		configuredContributor().serve(w, r)
+		return
+	}
+
 	// OPTIONS preflight (workerFetch handles this before any routing).
 	if r.Method == http.MethodOptions {
 		for k, v := range a.corsHeaders(r) {
