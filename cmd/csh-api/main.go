@@ -78,10 +78,9 @@ func logPath(p string) string {
 	return p
 }
 
-// accessLogger emits csh.log.v1 JSON lines to stdout (systemd → journald),
-// matching the original Node adapter's format. Cookie/Authorization/query
-// strings are never logged.
-func accessLogger(next http.Handler, accessLogOn bool) http.Handler {
+// accessLogger emits csh.log.v1 JSON lines to stdout (systemd → journald).
+// Cookie/Authorization/query strings are never logged.
+func accessLogger(next http.Handler, mode string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		rid := r.Header.Get("x-request-id")
@@ -101,12 +100,17 @@ func accessLogger(next http.Handler, accessLogOn bool) http.Handler {
 					_, _ = rec.Write([]byte(`{"ok":false,"error":"internal error"}`))
 				}
 			}
-			if !accessLogOn {
+			if mode == "off" {
 				return
 			}
 			status := rec.status
 			if status == 0 {
 				status = 200
+			}
+			// 降噪默认档：2xx/3xx 且 <800ms 的常规请求不逐条记录（约占历史日志量 98%）；
+			// 4xx/5xx、慢请求与敏感路径仍全量记录。CSH_ACCESS_LOG=full 恢复全量。
+			if mode != "full" && status < 400 && time.Since(started) < 800*time.Millisecond && !sensitivePath(r.URL.Path) {
+				return
 			}
 			lvl := "info"
 			if status >= 500 {
@@ -127,6 +131,17 @@ func accessLogger(next http.Handler, accessLogOn bool) http.Handler {
 		}()
 		next.ServeHTTP(rec, r)
 	})
+}
+
+// sensitivePath：变更/授权/管理类路径即使成功也逐条记录，便于审计回溯。
+func sensitivePath(p string) bool {
+	for _, pre := range []string{"/api/admin", "/api/submit", "/api/oss-put", "/api/oss-sign",
+		"/api/lic", "/api/echocave", "/api/feedback", "/api/announce", "/api/dl-ticket", "/api/contribute"} {
+		if strings.HasPrefix(p, pre) {
+			return true
+		}
+	}
+	return false
 }
 
 func truncate(s string, max int) string {
@@ -238,10 +253,17 @@ func main() {
 		app.ServeHTTP(w, r)
 	})
 
-	accessLogOn := cfg.Get("CSH_ACCESS_LOG", "1") != "0"
+	// CSH_ACCESS_LOG：0=关闭，full=全量，其余（默认）=降噪采样档。
+	accessLogMode := "sampled"
+	switch m := cfg.Get("CSH_ACCESS_LOG", "1"); m {
+	case "0", "off", "false":
+		accessLogMode = "off"
+	case "full":
+		accessLogMode = "full"
+	}
 	srv := &http.Server{
 		Addr:              host + ":" + itoa(port),
-		Handler:           accessLogger(handler, accessLogOn),
+		Handler:           accessLogger(handler, accessLogMode),
 		ReadHeaderTimeout: 65 * time.Second,
 		ReadTimeout:       120 * time.Second,
 		WriteTimeout:      0, // /api/dl streams large files, must not be cut off

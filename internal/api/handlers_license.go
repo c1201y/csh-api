@@ -85,9 +85,7 @@ func riskKvAny(kv riskKvStore, key string) any {
 	return v
 }
 
-// riskDevIdxLoad tolerates both device-index shapes: the bare array written by
-// the Node worker and the {items:[...]} object written by earlier Go builds.
-// It always yields a non-nil slice; write back as an array (Node-compatible).
+// riskDevIdxLoad 兼容 Node 裸数组与 {items:[...]} 两种设备索引形状；写回统一为数组。
 func riskDevIdxLoad(kv riskKvStore) []any {
 	items := riskSlice(riskKvAny(kv, "lic:dev:idx"))
 	if items == nil {
