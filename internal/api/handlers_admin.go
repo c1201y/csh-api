@@ -2546,10 +2546,10 @@ func (a *App) handleAdminSettingsGet(c *RequestContext) {
 		for _, key := range g.Keys {
 			_, overridden := overrides[key]
 			value := riskSetting(S, key, nil)
-			def := a.Cfg.Get(key, "")
+			defAny := any(a.Cfg.Get(key, ""))
 			if dv, ok := settingDefaults[key]; ok {
 				if def == "" {
-					def = dv
+					defAny = dv
 				}
 				if value == nil || value == "" {
 					value = dv
@@ -2560,7 +2560,7 @@ func (a *App) handleAdminSettingsGet(c *RequestContext) {
 			}
 			fm := map[string]any{
 				"key": key, "label": key, "type": "text", "unit": "", "min": nil, "max": nil,
-				"options": nil, "hint": "", "value": value, "def": def, "overridden": overridden,
+				"options": nil, "hint": "", "value": value, "def": defAny, "overridden": overridden,
 			}
 			if mt, mok := settingMeta[key]; mok {
 				fm["label"], fm["type"], fm["unit"] = mt.label, mt.typ, mt.unit
