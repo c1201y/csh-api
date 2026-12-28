@@ -43,6 +43,10 @@ type RequestContext struct {
 	bodyTooLarge bool
 }
 
+// LargeBodyGate：>1MiB 请求体（oss-put 流式通道除外）的并发上限。
+// 极端并发下 16MiB×N 的读缓冲会把内存放大到 GiB 级，这里整体限流到 8。
+var LargeBodyGate = make(chan struct{}, 8)
+
 // BodyBytes lazily reads and caches the request body.
 func (c *RequestContext) BodyBytes() []byte {
 	if c.bodySet {

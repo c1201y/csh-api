@@ -672,7 +672,7 @@ func (a *App) handleAdminRuntime(c *RequestContext) {
 		"heapSysMB":    float64(ms.HeapSys) / 1048576,
 		"heapObjects":  ms.HeapObjects,
 		"numGoroutine": runtime.NumGoroutine(),
-		"largeBodyGateCap": cap(largeBodyGate),
+		"largeBodyGateCap": cap(LargeBodyGate),
 	}, nil)
 }
 

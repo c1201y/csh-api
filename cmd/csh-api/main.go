@@ -133,10 +133,6 @@ func accessLogger(next http.Handler, mode string) http.Handler {
 	})
 }
 
-// largeBodyGate：>1MiB 请求体（oss-put 流式通道除外）的并发上限。
-// 极端并发下 16MiB×N 的读缓冲会把内存放大到 GiB 级，这里整体限流到 8。
-var largeBodyGate = make(chan struct{}, 8)
-
 // sensitivePath：变更/授权/管理类路径即使成功也逐条记录，便于审计回溯。
 // 例外：机器高频轮询/摄取（喊话轮询、蜜罐摄取）成功不逐条，失败仍按 4xx/5xx 记录。
 func sensitivePath(p string) bool {
@@ -255,8 +251,8 @@ func main() {
 			// 大请求体并发闸门：满员直接 429，排空后放行后续请求。
 			if r.ContentLength > 1<<20 {
 				select {
-				case largeBodyGate <- struct{}{}:
-					defer func() { <-largeBodyGate }()
+				case api.LargeBodyGate <- struct{}{}:
+					defer func() { <-api.LargeBodyGate }()
 				default:
 					w.Header().Set("content-type", "application/json; charset=utf-8")
 					w.WriteHeader(http.StatusTooManyRequests)
