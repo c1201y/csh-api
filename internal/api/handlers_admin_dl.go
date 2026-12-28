@@ -617,6 +617,7 @@ type dlGcReport struct {
 	Deleted         []string `json:"deleted"`
 	Failed          []any  `json:"failed"`
 	Skipped         bool   `json:"skipped"`
+	SkippedCount    int
 	Error           string `json:"error,omitempty"`
 	StaleRecords    []any  `json:"staleRecords"`
 	DroppedRecords  []string `json:"droppedRecords"`
@@ -745,7 +746,7 @@ func runGc(a *App, options map[string]any) dlGcReport {
 			m := dlMap(item)
 			key := dlStr(m["key"])
 			if !approved[key] {
-				report.Skipped++
+				report.SkippedCount++
 				continue
 			}
 			r := a.dlPurgeOne(key, nil)
@@ -801,7 +802,7 @@ func (a *App) handleGc(c *RequestContext) {
 		"ok": out.OK, "dry": out.Dry, "minutes": out.Minutes,
 		"previewMinutes": out.PreviewMinutes, "scanned": out.Scanned,
 		"pending": out.Pending, "orphan": out.Orphan, "deleted": out.Deleted,
-		"failed": out.Failed, "skipped": out.Skipped,
+		"failed": out.Failed, "skipped": out.Skipped, "skippedCount": out.SkippedCount,
 		"staleRecords": out.StaleRecords, "droppedRecords": out.DroppedRecords,
 		"listingComplete": out.ListingComplete, "staleRecordHours": out.StaleRecordHours,
 		"persisted": minutes > 0 && persist,
