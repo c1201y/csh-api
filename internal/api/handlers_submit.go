@@ -869,7 +869,7 @@ func (a *App) handleSubmit(c *RequestContext) {
 	claimWarn := ""
 	if !claimOK {
 		claimWarn = "提交已送达，但文件登记失败：下载可能暂不可用，请联系管理员处理。"
-		a.riskAudit("submit-claim-failed", map[string]any{"id": dlStr(d["id"]), "keys": claimKeys})
+		riskAudit(a, "submit-claim-failed", map[string]any{"id": dlStr(d["id"]), "keys": claimKeys})
 	}
 
 	message := "提交成功！管理员审核通过后会自动上线。"
