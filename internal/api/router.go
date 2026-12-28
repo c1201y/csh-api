@@ -186,6 +186,8 @@ func (a *App) routeAdmin(c *RequestContext) {
 		a.handleAdminSettingsGet(c)
 	case p == "/api/admin/settings" && m == http.MethodPost:
 		a.handleAdminSettingsSave(c)
+	case p == "/api/admin/runtime" && m == http.MethodGet:
+		a.handleAdminRuntime(c)
 	case p == "/api/admin/audit" && m == http.MethodGet:
 		a.handleAdminAudit(c)
 	default:

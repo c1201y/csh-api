@@ -5,6 +5,7 @@ package api
 // App, so registry ops are implemented directly against App.KV.
 
 import (
+	"runtime"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -657,6 +658,23 @@ func (a *App) statusRelayProbeStatus() any {
 // ---------------------------------------------------------------------------
 // Full handleStatus.
 // ---------------------------------------------------------------------------
+
+// handleAdminRuntime：进程内存/Goroutine 概览，供观测台巡检与容量告警。
+func (a *App) handleAdminRuntime(c *RequestContext) {
+	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
+		return
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	admJson(c.W, http.StatusOK, map[string]any{
+		"ok": true,
+		"heapAllocMB":  float64(ms.HeapAlloc) / 1048576,
+		"heapSysMB":    float64(ms.HeapSys) / 1048576,
+		"heapObjects":  ms.HeapObjects,
+		"numGoroutine": runtime.NumGoroutine(),
+		"largeBodyGateCap": cap(largeBodyGate),
+	}, nil)
+}
 
 func (a *App) handleStatus(c *RequestContext) {
 	started := time.Now().UnixMilli()

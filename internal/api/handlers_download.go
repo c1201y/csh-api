@@ -642,7 +642,7 @@ func dlFiniteString(s string) (float64, bool) {
 // ---- handleDlTicket ------------------------------------------------------
 
 func (a *App) handleDlTicket(c *RequestContext) {
-	v, err := dlParseJSON(c.BodyBytes())
+	v, err := c.parseJSONBody()
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("请求格式错误"))
 		return

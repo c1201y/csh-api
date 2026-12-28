@@ -295,6 +295,9 @@ func dlJSUriComponent(s string) string {
 
 func dlPathEscape(v string) string { return dlJSUriComponent(v) }
 
+// errBodyTooLarge：分块（无 Content-Length）请求体超过 16MiB 上限。
+var errBodyTooLarge = errors.New("请求体过大")
+
 func dlParseJSON(b []byte) (any, error) {
 	var v any
 	dec := json.NewDecoder(bytes.NewReader(b))

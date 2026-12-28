@@ -66,7 +66,7 @@ func (a *App) handlePurge(c *RequestContext) {
 		a.jsonResponse(c, http.StatusUnauthorized, errBody("未授权"))
 		return
 	}
-	v, err := dlParseJSON(c.BodyBytes())
+	v, err := c.parseJSONBody()
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("请求格式错误"))
 		return
@@ -341,7 +341,7 @@ func (a *App) handleDlMode(c *RequestContext) {
 		return
 	}
 
-	v, err := dlParseJSON(c.BodyBytes())
+	v, err := c.parseJSONBody()
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("请求格式错误"))
 		return
@@ -412,7 +412,7 @@ func (a *App) handleLink(c *RequestContext) {
 		a.jsonResponse(c, http.StatusUnauthorized, errBody("未授权"))
 		return
 	}
-	v, err := dlParseJSON(c.BodyBytes())
+	v, err := c.parseJSONBody()
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("请求格式错误"))
 		return
@@ -495,7 +495,7 @@ func (a *App) handlePromote(c *RequestContext) {
 		a.jsonResponse(c, http.StatusServiceUnavailable, errBody("OSS 未配置"))
 		return
 	}
-	v, err := dlParseJSON(c.BodyBytes())
+	v, err := c.parseJSONBody()
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("请求格式错误"))
 		return
@@ -729,7 +729,7 @@ func (a *App) handleGc(c *RequestContext) {
 		return
 	}
 	d := map[string]any{}
-	if v, err := dlParseJSON(c.BodyBytes()); err == nil {
+	if v, err := c.parseJSONBody(); err == nil {
 		if m := dlMap(v); m != nil {
 			d = m
 		}
@@ -773,7 +773,7 @@ func (a *App) handleRegistrySync(c *RequestContext) {
 		return
 	}
 	d := map[string]any{}
-	if v, err := dlParseJSON(c.BodyBytes()); err == nil {
+	if v, err := c.parseJSONBody(); err == nil {
 		if m := dlMap(v); m != nil {
 			d = m
 		}

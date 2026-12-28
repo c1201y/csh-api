@@ -39,6 +39,8 @@ type RequestContext struct {
 	Path    string
 	Body    []byte
 	bodySet bool
+	// bodyTooLarge：分块（无 Content-Length）且超过 16MiB 上限时置位。
+	bodyTooLarge bool
 }
 
 // BodyBytes lazily reads and caches the request body.
@@ -56,6 +58,7 @@ func (c *RequestContext) BodyBytes() []byte {
 			if n > 0 {
 				buf = append(buf, b[:n]...)
 				if len(buf) > max {
+					c.bodyTooLarge = true
 					break
 				}
 			}
@@ -66,6 +69,14 @@ func (c *RequestContext) BodyBytes() []byte {
 	}
 	c.Body = buf
 	return buf
+}
+
+// parseJSONBody 与 dlParseJSON 同形：分块请求体超限时回哨兵错误（入口统一 413 语义）。
+func (c *RequestContext) parseJSONBody() (any, error) {
+	if c.bodyTooLarge {
+		return nil, errBodyTooLarge
+	}
+	return dlParseJSON(c.BodyBytes())
 }
 
 // NewRequestContext builds a context, resolving the client IP and overriding

@@ -133,6 +133,10 @@ func accessLogger(next http.Handler, mode string) http.Handler {
 	})
 }
 
+// largeBodyGate：>1MiB 请求体（oss-put 流式通道除外）的并发上限。
+// 极端并发下 16MiB×N 的读缓冲会把内存放大到 GiB 级，这里整体限流到 8。
+var largeBodyGate = make(chan struct{}, 8)
+
 // sensitivePath：变更/授权/管理类路径即使成功也逐条记录，便于审计回溯。
 // 例外：机器高频轮询/摄取（喊话轮询、蜜罐摄取）成功不逐条，失败仍按 4xx/5xx 记录。
 func sensitivePath(p string) bool {
@@ -246,7 +250,20 @@ func main() {
 		// 例外：/api/oss-put 是流式上传通道（handler 按 key 前缀自行限长：
 		// icon 1MB / preview 5MB / upload 最高 2.5GB），不套用通用上限，
 		// 否则大文件上传会被 16MB 的 413 拦截。
-		if !(r.Method == http.MethodPut && r.URL.Path == "/api/oss-put") {
+		ossPut := r.Method == http.MethodPut && r.URL.Path == "/api/oss-put"
+		if !ossPut {
+			// 大请求体并发闸门：满员直接 429，排空后放行后续请求。
+			if r.ContentLength > 1<<20 {
+				select {
+				case largeBodyGate <- struct{}{}:
+					defer func() { <-largeBodyGate }()
+				default:
+					w.Header().Set("content-type", "application/json; charset=utf-8")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "服务器繁忙，请稍后重试"})
+					return
+				}
+			}
 			if r.ContentLength > maxBody {
 				w.Header().Set("content-type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusRequestEntityTooLarge)

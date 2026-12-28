@@ -542,7 +542,7 @@ func dlKnownPlatformKeys(app *App) map[string]bool {
 // ---- handleSubmit --------------------------------------------------------
 
 func (a *App) handleSubmit(c *RequestContext) {
-	v, err := dlParseJSON(c.BodyBytes())
+	v, err := c.parseJSONBody()
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("请求格式错误"))
 		return
@@ -947,7 +947,7 @@ func containsStr(list []string, s string) bool {
 // ---- handleEchoCave ------------------------------------------------------
 
 func (a *App) handleEchoCave(c *RequestContext) {
-	v, err := dlParseJSON(c.BodyBytes())
+	v, err := c.parseJSONBody()
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("请求格式错误"))
 		return
@@ -1011,7 +1011,7 @@ func (a *App) handleEchoCave(c *RequestContext) {
 // ---- handleFeedback ------------------------------------------------------
 
 func (a *App) handleFeedback(c *RequestContext) {
-	v, err := dlParseJSON(c.BodyBytes())
+	v, err := c.parseJSONBody()
 	if err != nil {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("请求格式错误"))
 		return
