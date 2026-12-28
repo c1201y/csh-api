@@ -142,13 +142,18 @@ func (a *App) handleOssSign(c *RequestContext) {
 	}
 	// 登记进统一的文件登记表 gate:files（对应原 Worker 的 registryPut）。
 	// 之前误写到 gate:files:<key> 单键，导致 /api/files 与 dl-ticket 查不到。
-	dlRegistryOp(a, map[string]any{
+	// 登记失败必须终止签发：否则用户拿到一个登记表里不存在的上传对象，
+	// 投稿校验必然拒绝（F12）。
+	if regRes := dlRegistryOp(a, map[string]any{
 		"op": "file-put",
 		"record": map[string]any{
 			"key": key, "size": size, "name": name, "ctype": contentType,
 			"origin": origin, "fph": fph, "ts": now.UnixMilli(), "deleted": 0,
 		},
-	})
+	}); regRes == nil || !dlBool(regRes["ok"]) {
+		a.jsonResponse(c, http.StatusServiceUnavailable, errBody("登记服务暂不可用，请稍后重试"))
+		return
+	}
 
 	orphanMinutes := env.Int("GC_ORPHAN_MINUTES", 15)
 	if isPreview {

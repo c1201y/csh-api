@@ -824,7 +824,8 @@ func dlRegistryOp(app *App, payload map[string]any) map[string]any {
 		metaDirty := false
 		for _, k := range keys {
 			cur := dlMap(files[k])
-			if cur == nil || dlNum(cur["claimed"]) != 0 {
+			// 已删除的记录不允许再认领：GC 标记删除后，迟到的投稿认领必须失效
+			if cur == nil || dlNum(cur["claimed"]) != 0 || dlNum(cur["deleted"]) != 0 {
 				continue
 			}
 			d := dlCopyMap(cur)
@@ -843,6 +844,34 @@ func dlRegistryOp(app *App, payload map[string]any) map[string]any {
 		_ = dlKvSave(app, dlKVFiles, files)
 		res := out()
 		res["claimed"] = claimed
+		return res
+
+	case "file-gc-claim":
+		// GC 原子认领删除：仅在 key 仍为「未认领、未同步、未删除」时标记删除并确认。
+		// 认领与 GC 的竞态在此收口——快照过期的 key 会因已被认领而被拒绝。
+		keys := dlStringSlice(payload["keys"])
+		files := dlMap(dlKvJson(app, dlKVFiles))
+		if files == nil {
+			files = map[string]any{}
+		}
+		approved := []string{}
+		for _, k := range keys {
+			cur := dlMap(files[k])
+			if cur == nil || dlNum(cur["deleted"]) != 0 || dlNum(cur["claimed"]) != 0 || dlNum(cur["synced"]) != 0 {
+				continue
+			}
+			d := dlCopyMap(cur)
+			d["deleted"] = float64(time.Now().UnixMilli())
+			d["deletedAt"] = d["deleted"]
+			d["gc"] = float64(1)
+			files[k] = d
+			approved = append(approved, k)
+		}
+		if err := dlKvSave(app, dlKVFiles, files); err != nil {
+			return map[string]any{"ok": false, "error": "登记表保存失败"}
+		}
+		res := out()
+		res["approved"] = approved
 		return res
 
 	case "unclaimed-list", "file-map", "file-list":

@@ -7,6 +7,7 @@ package api
 // Behavioral source: spec-download.md §3 (L3331-4045 of the JS Worker).
 
 import (
+	"sync"
 	"fmt"
 	"io"
 	"math"
@@ -509,6 +510,21 @@ func (a *App) handlePromote(c *RequestContext) {
 		a.jsonResponse(c, http.StatusBadRequest, errBody("key 非法：只能迁移 upload/ 之下的对象"))
 		return
 	}
+	// 晋升归属校验（F13）：源对象必须已登记、未被删除、且已被投稿认领。
+	// 工作流是混淆代理，不能仅凭对象键就复制进发布目录。
+	recPre := dlRegistryGet(a, fromKey)
+	if recPre == nil || dlNum(recPre["deleted"]) != 0 {
+		a.jsonResponse(c, http.StatusNotFound, errBody("源对象未登记或已删除，拒绝晋升"))
+		return
+	}
+	if dlNum(recPre["claimed"]) == 0 {
+		a.jsonResponse(c, http.StatusConflict, errBody("源对象尚未被投稿认领（归属未确认），拒绝晋升"))
+		return
+	}
+	if sub := strings.TrimSpace(dlStr(d["sub"])); sub != "" && dlStr(recPre["sub"]) != "" && dlStr(recPre["sub"]) != sub {
+		a.jsonResponse(c, http.StatusConflict, errBody("源对象属于其它投稿，拒绝晋升"))
+		return
+	}
 	parts := strings.Split(fromKey, "/")
 	base := parts[len(parts)-1]
 	if base == "" {
@@ -608,6 +624,8 @@ type dlGcReport struct {
 	StaleRecordHours float64 `json:"staleRecordHours"`
 }
 
+var dlGcMu sync.Mutex
+
 func runGc(a *App, options map[string]any) dlGcReport {
 	dry := options["dry"] != false
 	minutes := dlNum(options["minutes"])
@@ -705,9 +723,31 @@ func runGc(a *App, options map[string]any) dlGcReport {
 		return report
 	}
 	if !dry {
+		// 原子认领删除（F10）：在登记表锁内复验「仍未认领」后标记删除，
+		// 快照与删除之间被投稿认领的 key 会因审批集合为空而自动豁免。
+		candKeys := []string{}
+		for _, item := range report.Orphan {
+			if k := dlStr(dlMap(item)["key"]); k != "" {
+				candKeys = append(candKeys, k)
+			}
+		}
+		gcRes := dlRegistryOp(a, map[string]any{"op": "file-gc-claim", "keys": candKeys})
+		approved := map[string]bool{}
+		if gc := dlMap(gcRes); gc != nil {
+			for _, k := range dlStringSlice(gc["approved"]) {
+				approved[k] = true
+			}
+		} else {
+			report.Error = "登记表不可用，删除阶段整体跳过"
+			return report
+		}
 		for _, item := range report.Orphan {
 			m := dlMap(item)
 			key := dlStr(m["key"])
+			if !approved[key] {
+				report.Skipped++
+				continue
+			}
 			r := a.dlPurgeOne(key, nil)
 			if dlBool(r["ok"]) {
 				report.Deleted = append(report.Deleted, key)
@@ -728,6 +768,12 @@ func (a *App) handleGc(c *RequestContext) {
 		a.jsonResponse(c, http.StatusUnauthorized, errBody("未授权"))
 		return
 	}
+	if !dlGcMu.TryLock() {
+		a.jsonResponse(c, http.StatusConflict, errBody("GC 已在运行，请稍后再查"))
+		return
+	}
+	defer dlGcMu.Unlock()
+	dlRegistryCfgSet(a, map[string]any{"lastGcStarted": float64(time.Now().UnixMilli())})
 	d := map[string]any{}
 	if v, err := c.parseJSONBody(); err == nil {
 		if m := dlMap(v); m != nil {
@@ -750,6 +796,7 @@ func (a *App) handleGc(c *RequestContext) {
 	if out.OK {
 		status = http.StatusOK
 	}
+	dlRegistryCfgSet(a, map[string]any{"lastGcFinished": map[string]any{"at": float64(time.Now().UnixMilli()), "ok": out.OK}})
 	resp := map[string]any{
 		"ok": out.OK, "dry": out.Dry, "minutes": out.Minutes,
 		"previewMinutes": out.PreviewMinutes, "scanned": out.Scanned,

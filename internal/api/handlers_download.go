@@ -695,13 +695,25 @@ func (a *App) handleDlTicket(c *RequestContext) {
 	}
 
 	reg := dlRegistryOp(a, map[string]any{"op": "file-get", "key": key})
-	if reg != nil && dlBool(reg["ok"]) {
-		if f := dlMap(reg["file"]); f != nil && dlNum(f["deleted"]) != 0 {
-			a.jsonResponse(c, http.StatusNotFound, errBody("文件已被清理"))
+	if strings.HasPrefix(key, "upload/") {
+		// F9：未发布对象不得经公开票据接口下载。
+		// upload/ 前缀要求登记可用且已认领（归属已确认）；登记不可用时对该前缀 fail-closed。
+		if reg == nil || !dlBool(reg["ok"]) {
+			a.jsonResponse(c, http.StatusServiceUnavailable, errBody("下载登记服务暂不可用，请稍后重试"))
 			return
 		}
-		if reg["file"] == nil && strings.HasPrefix(key, "upload/") {
+		f := dlMap(reg["file"])
+		if f == nil || dlNum(f["deleted"]) != 0 {
 			a.jsonResponse(c, http.StatusNotFound, errBody("下载地址无效"))
+			return
+		}
+		if dlNum(f["claimed"]) == 0 {
+			a.jsonResponse(c, http.StatusForbidden, errBody("文件尚未发布（仍在审核流程中）"))
+			return
+		}
+	} else if reg != nil && dlBool(reg["ok"]) {
+		if f := dlMap(reg["file"]); f != nil && dlNum(f["deleted"]) != 0 {
+			a.jsonResponse(c, http.StatusNotFound, errBody("文件已被清理"))
 			return
 		}
 	}

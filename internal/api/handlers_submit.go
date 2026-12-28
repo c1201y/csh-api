@@ -852,18 +852,31 @@ func (a *App) handleSubmit(c *RequestContext) {
 	}
 	submittedOK = true
 
-	// registryClaim on collectOssKeys(fileContent) — best effort.
+	// 认领上传对象：失败重试 3 次；仍失败必须在响应中告知（未认领对象会被 GC 清理）。
 	fileContentMap := map[string]any{}
 	for _, k := range fileContent.keys {
 		fileContentMap[k] = fileContent.m[k]
 	}
-	_ = dlRegistryOp(a, map[string]any{"op": "file-claim", "keys": dlCollectOssKeys(fileContentMap)})
+	claimKeys := dlCollectOssKeys(fileContentMap)
+	claimOK := false
+	for attempt := 0; attempt < 3; attempt++ {
+		if res := dlRegistryOp(a, map[string]any{"op": "file-claim", "keys": claimKeys}); res != nil && dlBool(res["ok"]) {
+			claimOK = true
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	claimWarn := ""
+	if !claimOK {
+		claimWarn = "提交已送达，但文件登记失败：下载可能暂不可用，请联系管理员处理。"
+		a.riskAudit("submit-claim-failed", map[string]any{"id": dlStr(d["id"]), "keys": claimKeys})
+	}
 
 	message := "提交成功！管理员审核通过后会自动上线。"
 	if idAlreadyExists {
 		message = "提交成功！该 ID 已存在，管理员审核后会处理。"
 	}
-	a.jsonResponse(c, http.StatusOK, map[string]any{"success": true, "message": message})
+	a.jsonResponse(c, http.StatusOK, map[string]any{"success": true, "message": message, "claimWarning": claimWarn})
 }
 
 var dlDownloadKinds = map[string]bool{"file": true, "store": true, "netdisk": true, "page": true}
