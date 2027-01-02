@@ -438,6 +438,47 @@ func riskLicBanMessage(ban map[string]any) string {
 	return fmt.Sprintf("该设备已被停用，%s。如有疑问请联系开发者。", tail)
 }
 
+func riskCodeIndexItems(kv riskKvStore) []any {
+	items := []any{}
+	if kv == nil {
+		return items
+	}
+	raw, ok := kv.Get("lic:c:idx")
+	if !ok {
+		return items
+	}
+	txt := strings.TrimSpace(raw)
+	if strings.HasPrefix(txt, "[") {
+		if json.Unmarshal([]byte(txt), &items) != nil {
+			items = []any{}
+		}
+		return items
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(txt), &m) == nil {
+		items = riskSlice(m["items"])
+		if items == nil {
+			items = riskSlice(m["list"])
+		}
+	}
+	if items == nil {
+		items = []any{}
+	}
+	return items
+}
+
+func riskCodeIndexSave(kv riskKvStore, items []any) {
+	if kv == nil {
+		return
+	}
+	if len(items) > 200 {
+		items = items[:200]
+	}
+	if b, err := json.Marshal(items); err == nil {
+		_ = kv.Put("lic:c:idx", string(b))
+	}
+}
+
 func riskLicRecordActivation(kv riskKvStore, device, tail string, serial int, build, version string) {
 	if kv == nil {
 		return
@@ -445,18 +486,7 @@ func riskLicRecordActivation(kv riskKvStore, device, tail string, serial int, bu
 	now := riskNow()
 	unlockCode := lockKVKey("lic:c:idx")
 	defer unlockCode()
-	idx := riskKvJson(kv, "lic:c:idx")
-	if idx == nil {
-		idx = map[string]any{}
-	}
-	entries := riskSlice(idx["items"])
-	if entries == nil {
-		// Some layouts store list under "list" or "codes"; accept those too.
-		entries = riskSlice(idx["list"])
-	}
-	if entries == nil {
-		entries = []any{}
-	}
+	entries := riskCodeIndexItems(kv)
 	hit := false
 	for _, item := range entries {
 		m := riskMap(item)
@@ -474,11 +504,7 @@ func riskLicRecordActivation(kv riskKvStore, device, tail string, serial int, bu
 			"u": device, "ua": now, "n": 1,
 		}}, entries...)
 	}
-	idx["items"] = entries
-	if len(entries) > 200 {
-		idx["items"] = entries[:200]
-	}
-	riskKvSave(kv, "lic:c:idx", idx)
+	riskCodeIndexSave(kv, entries)
 
 	unlockDev := lockKVKey("lic:dev:idx")
 	defer unlockDev()
@@ -722,11 +748,7 @@ func (a *App) handleLicenseActivate(c *RequestContext) {
 
 	// Revocation via code index.
 	if kv != nil {
-		idx := riskKvJson(kv, "lic:c:idx")
-		entries := riskSlice(idx["items"])
-		if entries == nil {
-			entries = riskSlice(idx["list"])
-		}
+		entries := riskCodeIndexItems(kv)
 		for _, item := range entries {
 			m := riskMap(item)
 			if m != nil && riskInt(m["s"], 0) == serial && riskNum(m["r"], 0) > 0 {

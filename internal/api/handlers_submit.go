@@ -310,10 +310,10 @@ func dlGithubBase(app *App) string {
 
 func dlGithubHeaders(app *App, contentType bool) map[string]string {
 	h := map[string]string{
-		"Authorization":         "Bearer " + app.Cfg.Get("GITHUB_TOKEN", ""),
-		"Accept":                "application/vnd.github+json",
-		"User-Agent":            "classsoftwarehub-worker",
-		"X-GitHub-Api-Version":  "2022-11-28",
+		"Authorization":        "Bearer " + app.Cfg.Get("GITHUB_TOKEN", ""),
+		"Accept":               "application/vnd.github+json",
+		"User-Agent":           "classsoftwarehub-worker",
+		"X-GitHub-Api-Version": "2022-11-28",
 	}
 	if contentType {
 		h["Content-Type"] = "application/json"
@@ -556,10 +556,8 @@ func (a *App) handleSubmit(c *RequestContext) {
 		return
 	}
 
-	sid := dlSubmitterIdOf(d)
-	if sid == "" {
-		sid = dlSubmitterIdOf(map[string]any{"fp": "ip:" + dlIPOf(c)})
-	}
+	// 投稿身份由服务端可信 IP 派生，不采用请求体里可随意轮换的 _设备/fp。
+	sid := dlSubmitterIdOf(map[string]any{"fp": "ip:" + dlIPOf(c)})
 	gate := dlSubmitGate(a, d, sid)
 	if !gate.ok {
 		a.jsonResponse(c, gate.status, errBody(gate.err))
@@ -1177,7 +1175,7 @@ func dlIPDailyAllow(app *App, scope string, limit int, c *RequestContext) bool {
 			return nil, false
 		}
 		return map[string]any{
-			"n":   float64(used + 1),
+			"n":    float64(used + 1),
 			"_exp": float64(time.Now().UnixMilli() + 2*86400*1000),
 		}, true
 	})

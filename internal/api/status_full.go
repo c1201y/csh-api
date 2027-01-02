@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	statusProbeMS       = 15000
-	statusHitWindowMS   = 60000
-	statusHitLimit      = 30
-	probeFailStreak     = 3
-	probeOKStreak       = 2
-	healthKeepDays      = 120
-	statusHTTPTimeout   = 3 * time.Second
+	statusProbeMS     = 15000
+	statusHitWindowMS = 60000
+	statusHitLimit    = 30
+	probeFailStreak   = 3
+	probeOKStreak     = 2
+	healthKeepDays    = 120
+	statusHTTPTimeout = 3 * time.Second
 )
 
 // ---------------------------------------------------------------------------
@@ -31,11 +31,11 @@ const (
 // ---------------------------------------------------------------------------
 
 var (
-	statusMu        sync.Mutex
-	statusHits      = map[string]*statusHitBucket{}
-	statusLastGood  *statusGood
-	statusProbes    = map[string]*statusProbeState{
-		"oss":        {},
+	statusMu       sync.Mutex
+	statusHits     = map[string]*statusHitBucket{}
+	statusLastGood *statusGood
+	statusProbes   = map[string]*statusProbeState{
+		"oss":       {},
 		"githubApi": {},
 	}
 )
@@ -189,15 +189,11 @@ func statusParseTime(s string) int64 {
 // ---------------------------------------------------------------------------
 
 func statusIPOf(c *RequestContext) string {
-	xff := strings.TrimSpace(strings.Split(c.R.Header.Get("x-forwarded-for"), ",")[0])
-	if xff != "" {
-		return xff
+	if c.IP != "" {
+		return c.IP
 	}
 	if real := strings.TrimSpace(c.R.Header.Get("x-real-ip")); real != "" {
 		return real
-	}
-	if c.IP != "" {
-		return c.IP
 	}
 	return "local"
 }
@@ -866,10 +862,10 @@ func (a *App) handleStatus(c *RequestContext) {
 	// 15. Download status.
 	relayStatus := a.statusRelayProbeStatus()
 	out["dl"] = map[string]any{
-		"mode":             a.statusDlModeWanted(),
-		"relayConfigured":  relayStatus != nil,
-		"relayStatus":      relayStatus,
-		"backendReady":     a.Cfg.Get("OSS_BUCKET", "") != "" && a.Cfg.Get("OSS_ACCESS_KEY_ID", "") != "" && a.Cfg.Get("OSS_ACCESS_KEY_SECRET", "") != "",
+		"mode":            a.statusDlModeWanted(),
+		"relayConfigured": relayStatus != nil,
+		"relayStatus":     relayStatus,
+		"backendReady":    a.Cfg.Get("OSS_BUCKET", "") != "" && a.Cfg.Get("OSS_ACCESS_KEY_ID", "") != "" && a.Cfg.Get("OSS_ACCESS_KEY_SECRET", "") != "",
 	}
 
 	// 16. Final status.
@@ -902,4 +898,3 @@ func statusConcat(parts ...[]string) []string {
 	}
 	return out
 }
-

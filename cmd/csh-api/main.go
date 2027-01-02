@@ -3,8 +3,9 @@
 // loads /etc/csh-backend/csh-api.env, and stores state in a pluggable KV.
 //
 // Storage backends (CSH_KV_BACKEND):
-//   sqlite (default) — single SQLite DB with WAL, ideal for a single server
-//   file             — original file-per-key KV (EdgeOne-era compatibility)
+//
+//	sqlite (default) — single SQLite DB with WAL, ideal for a single server
+//	file             — original file-per-key KV (EdgeOne-era compatibility)
 //
 // Migration: set CSH_KV_BACKEND=sqlite and CSH_KV_MIGRATE_FROM=<old state dir>
 // to import a file-backed state directory on startup.
@@ -122,10 +123,10 @@ func accessLogger(next http.Handler, mode string) http.Handler {
 				"v": 1, "ts": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 				"svc": "csh-api", "rt": "go", "lvl": lvl, "evt": "req",
 				"rid": rid, "m": r.Method, "p": logPath(r.URL.Path),
-				"ip": httpkit.ClientIP(r),
-				"ua": truncate(r.Header.Get("user-agent"), 300),
+				"ip":  httpkit.ClientIP(r),
+				"ua":  truncate(r.Header.Get("user-agent"), 300),
 				"ref": truncate(r.Header.Get("referer"), 300),
-				"st": status, "ms": time.Since(started).Milliseconds(), "bytes": rec.bytes,
+				"st":  status, "ms": time.Since(started).Milliseconds(), "bytes": rec.bytes,
 			})
 			log.Print(string(line))
 		}()
@@ -248,6 +249,13 @@ func main() {
 		// 否则大文件上传会被 16MB 的 413 拦截。
 		ossPut := r.Method == http.MethodPut && r.URL.Path == "/api/oss-put"
 		if !ossPut {
+			// 拒绝未知长度的分块请求体，避免绕过 Content-Length 闸门造成缓冲内存放大。
+			if r.ContentLength < 0 && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+				w.Header().Set("content-type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusLengthRequired)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "length required"})
+				return
+			}
 			// 大请求体并发闸门：满员直接 429，排空后放行后续请求。
 			if r.ContentLength > 1<<20 {
 				select {

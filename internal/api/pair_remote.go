@@ -254,8 +254,17 @@ func prPairCodeUsable(a *App, code string, now int64) bool {
 		}
 		return true
 	}
-	// 旧部署/本机 6 位码兼容：没有 pair:c 记录时放行 6 位码。
-	return len(code) == 6
+	// 旧部署/本机 6 位码兼容：仅当该码已有 announce/rmc 注册记录时放行，避免任意 6 位码落盘建键。
+	if len(code) != 6 {
+		return false
+	}
+	if _, ok := a.KV.Get("gate:rmc:d:" + code); ok {
+		return true
+	}
+	if _, ok := a.KV.Get("gate:ann:d:" + code); ok {
+		return true
+	}
+	return false
 }
 
 func prCleanRmcCode(a *App, code string) {

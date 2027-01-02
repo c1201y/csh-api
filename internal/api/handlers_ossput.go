@@ -50,6 +50,22 @@ func (a *App) ossPutLimit(prefix string) int64 {
 	return max
 }
 
+func (a *App) ossPutRegistryRecord(key, prefix string) (map[string]any, bool) {
+	rec := dlRegistryGet(a, key)
+	if rec == nil || dlNum(rec["deleted"]) != 0 {
+		return nil, false
+	}
+	origin := dlStr(rec["origin"])
+	if prefix == "upload" {
+		if origin != "file" && origin != "upload" {
+			return nil, false
+		}
+	} else if origin != prefix {
+		return nil, false
+	}
+	return rec, true
+}
+
 func (a *App) handleOssPut(c *RequestContext) {
 	env := a.Cfg
 	if env.Get("OSS_BUCKET", "") == "" || env.Get("OSS_ACCESS_KEY_ID", "") == "" || env.Get("OSS_ACCESS_KEY_SECRET", "") == "" {
@@ -73,7 +89,15 @@ func (a *App) handleOssPut(c *RequestContext) {
 		return
 	}
 	prefix := strings.ToLower(m[1])
+	rec, ok := a.ossPutRegistryRecord(key, prefix)
+	if !ok {
+		a.jsonResponse(c, http.StatusForbidden, errBody("上传 key 未签发或已失效"))
+		return
+	}
 	max := a.ossPutLimit(prefix)
+	if rs := dlNum(rec["size"]); rs > 0 && int64(rs) < max {
+		max = int64(rs)
+	}
 
 	ctype := strings.ToLower(strings.TrimSpace(strings.Split(c.R.Header.Get("Content-Type"), ";")[0]))
 	if !contentTypeRE.MatchString(ctype) {

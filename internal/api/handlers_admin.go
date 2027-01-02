@@ -397,6 +397,8 @@ func (a *App) handleAdminCodes(c *RequestContext) {
 	}
 	want := int(math.Min(50, math.Max(1, math.Floor(riskNum(body["count"], 1)))))
 	note := riskCleanText(riskStr(body["note"]), 60)
+	unlockIdx := lockKVKey("lic:c:idx")
+	defer unlockIdx()
 	_, items := riskCodeIndex(a)
 	seq := 0
 	if r := riskKvJson(a.KV, "lic:seq"); r != nil {
@@ -429,7 +431,7 @@ func (a *App) handleAdminCodes(c *RequestContext) {
 	if len(items) > 200 {
 		items = items[:200]
 	}
-	riskKvSave(a.KV, "lic:c:idx", items)
+	riskCodeIndexSave(a.KV, items)
 	riskKvSave(a.KV, "lic:seq", map[string]any{"n": seq})
 	riskAudit(a, "code-issue", map[string]any{"count": len(created), "note": note})
 	admJson(c.W, http.StatusOK, map[string]any{"ok": true, "note": note, "codes": created}, nil)
@@ -457,6 +459,8 @@ func (a *App) handleAdminCodeRevoke(c *RequestContext) {
 			revoked = 0
 		}
 	}
+	unlockIdx := lockKVKey("lic:c:idx")
+	defer unlockIdx()
 	_, items := riskCodeIndex(a)
 	var hit map[string]any
 	for _, item := range items {
@@ -474,7 +478,7 @@ func (a *App) handleAdminCodeRevoke(c *RequestContext) {
 		return
 	}
 	hit["r"] = revoked
-	riskKvSave(a.KV, "lic:c:idx", items)
+	riskCodeIndexSave(a.KV, items)
 	act := "code-revoke"
 	if revoked == 0 {
 		act = "code-restore"
@@ -1039,7 +1043,7 @@ func (a *App) handleAdminRisk(c *RequestContext) {
 }
 
 func (a *App) handleAdminRiskReport(c *RequestContext) {
-	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
+	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrServiceOrigin); done {
 		return
 	}
 	if riskAdmNeedKV(c) {
@@ -1313,7 +1317,7 @@ func riskHpfbMetaKey() string  { return "lic:risk:hpfb:meta" }
 func riskHpfbKey(i int) string { return "lic:risk:hpfb:" + strconv.Itoa(i) }
 
 func (a *App) handleAdminHoneypotFeedback(c *RequestContext) {
-	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
+	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrServiceOrigin); done {
 		return
 	}
 	if riskAdmNeedKV(c) {
@@ -1419,7 +1423,7 @@ func (a *App) handleAdminHoneypotFeedback(c *RequestContext) {
 }
 
 func (a *App) handleAdminHoneypotMerge(c *RequestContext) {
-	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
+	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrServiceOrigin); done {
 		return
 	}
 	if riskAdmNeedKV(c) {
@@ -1608,7 +1612,7 @@ func (a *App) handleAdminCrawlerVerify(c *RequestContext) {
 }
 
 func (a *App) handleAdminCrawlerRanges(c *RequestContext) {
-	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
+	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrServiceOrigin); done {
 		return
 	}
 	if riskAdmNeedKV(c) {
@@ -1707,7 +1711,7 @@ func riskBackfillStatusMap(a *App, now int64) map[string]any {
 }
 
 func (a *App) handleAdminRiskBackfill(c *RequestContext) {
-	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
+	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrServiceOrigin); done {
 		return
 	}
 	if riskAdmNeedKV(c) {
@@ -2614,7 +2618,7 @@ func (a *App) handleAdminEnvGet(c *RequestContext) {
 }
 
 func (a *App) handleAdminEnvSave(c *RequestContext) {
-	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
+	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrServiceOrigin); done {
 		return
 	}
 	body, ok := riskAdmBody(c)
@@ -2689,7 +2693,7 @@ func mustJSON(v any) string {
 }
 
 func (a *App) handleAdminRestart(c *RequestContext) {
-	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
+	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrServiceOrigin); done {
 		return
 	}
 	queueDir := "/var/lib/csh-backend/env-queue"
