@@ -1,0 +1,12 @@
+[Unit]
+Description=Sync Go csh-api from GitHub every 2 minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=2min
+RandomizedDelaySec=20
+Persistent=true
+Unit=csh-go-sync.service
+
+[Install]
+WantedBy=timers.target

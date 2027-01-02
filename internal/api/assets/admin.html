@@ -1,0 +1,1289 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="robots" content="noindex,nofollow"/>
+<meta name="color-scheme" content="dark light"/>
+<link rel="icon" href="/favicon.ico"/>
+<title>ClassSoftwareHub 控制台</title>
+<style>
+/* ══════════════════════════════════════════════════════════════════════
+   控制台 2.0 · "Console" 设计语言
+   参考：Linear / Vercel Dashboard / Supabase Console / shadcn/ui
+   近黑中性色 · 细描边 · 侧栏导航 · 高对比排版 · 极少量强调色
+   ══════════════════════════════════════════════════════════════════════ */
+:root{
+  color-scheme:dark;
+  --bg:#0c0c0e;
+  --bg-elev:#121215;
+  --surface:#16161a;
+  --surface-2:#1c1c21;
+  --surface-3:#232329;
+  --line:#26262d;
+  --line-2:#33333c;
+  --tx:#f4f4f6;
+  --tx-2:#a4a4b0;
+  --tx-3:#6d6d7a;
+  --brand:#7c6cff;
+  --brand-2:#9a8dff;
+  --brand-soft:rgba(124,108,255,.14);
+  --brand-line:rgba(124,108,255,.45);
+  --ok:#4ade80;
+  --ok-soft:rgba(74,222,128,.12);
+  --warn:#fbbf24;
+  --warn-soft:rgba(251,191,36,.12);
+  --bad:#f87171;
+  --bad-soft:rgba(248,113,113,.12);
+  --info:#60a5fa;
+  --info-soft:rgba(96,165,250,.12);
+  --r:10px;
+  --r-sm:6px;
+  --r-xs:4px;
+  --shadow:0 16px 48px rgba(0,0,0,.45);
+  --mono:ui-monospace,"JetBrains Mono","Cascadia Mono","SF Mono",Consolas,Menlo,monospace;
+  --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+@media (prefers-color-scheme:light){
+  :root{
+    color-scheme:light;
+    --bg:#f6f6f7;
+    --bg-elev:#ffffff;
+    --surface:#ffffff;
+    --surface-2:#f4f4f5;
+    --surface-3:#ececef;
+    --line:#e4e4e7;
+    --line-2:#d4d4d8;
+    --tx:#111114;
+    --tx-2:#52525b;
+    --tx-3:#8a8a96;
+    --brand:#5b4bd6;
+    --brand-2:#4a3bc2;
+    --brand-soft:rgba(91,75,214,.09);
+    --brand-line:rgba(91,75,214,.4);
+    --ok:#15803d;
+    --ok-soft:rgba(21,128,61,.1);
+    --warn:#b45309;
+    --warn-soft:rgba(180,83,9,.1);
+    --bad:#b91c1c;
+    --bad-soft:rgba(185,28,28,.09);
+    --info:#1d4ed8;
+    --info-soft:rgba(29,78,216,.09);
+    --shadow:0 14px 40px rgba(0,0,0,.12);
+  }
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;background:var(--bg);color:var(--tx);
+  font:13.5px/1.55 var(--sans);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--brand-2);text-decoration:none}
+[v-cloak]{display:none}
+::selection{background:var(--brand-soft)}
+
+/* ── 滚动条 ── */
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:6px;border:2px solid var(--bg)}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ══════════ 登录 ══════════ */
+.auth{min-height:100vh;display:grid;place-items:center;padding:24px;position:relative;overflow:hidden}
+.auth::before{
+  content:"";position:absolute;inset:-20% -10% auto -10%;height:60vh;pointer-events:none;
+  background:radial-gradient(60% 70% at 50% 0%,var(--brand-soft),transparent 70%);
+}
+.auth-card{
+  position:relative;width:100%;max-width:380px;background:var(--surface);
+  border:1px solid var(--line);border-radius:14px;padding:32px 28px 26px;
+  box-shadow:var(--shadow);
+}
+.auth-brand{display:flex;align-items:center;gap:10px;margin-bottom:22px}
+.auth-brand img{width:34px;height:34px;border-radius:9px}
+.auth-brand b{font-size:15px;font-weight:650;letter-spacing:-.01em}
+.auth-brand span{font-size:11px;color:var(--tx-3);border:1px solid var(--line);padding:1px 6px;border-radius:99px}
+.auth h1{margin:0 0 4px;font-size:20px;font-weight:650;letter-spacing:-.02em}
+.auth .sub{margin:0 0 22px;color:var(--tx-3);font-size:12.5px}
+
+/* ══════════ 应用外壳 ══════════ */
+.shell{display:flex;min-height:100vh}
+
+/* 侧栏 */
+.side{
+  width:228px;flex:0 0 228px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;
+  background:var(--bg-elev);border-right:1px solid var(--line);
+  padding:14px 10px 12px;
+}
+.side-brand{display:flex;align-items:center;gap:9px;padding:4px 8px 14px;margin-bottom:6px;border-bottom:1px solid var(--line)}
+.side-brand img{width:26px;height:26px;border-radius:7px}
+.side-brand b{font-size:13.5px;font-weight:650;letter-spacing:-.01em}
+.side-brand i{font-style:normal;font-size:10px;color:var(--tx-3);border:1px solid var(--line);padding:0 5px;border-radius:99px;margin-left:2px}
+.side-label{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-3);padding:14px 10px 6px;font-weight:600}
+.nav-item{
+  display:flex;align-items:center;gap:9px;width:100%;padding:7px 10px;margin-bottom:1px;
+  border:1px solid transparent;border-radius:var(--r-sm);background:none;cursor:pointer;
+  color:var(--tx-2);font-size:13px;font-weight:500;text-align:left;transition:background .12s,color .12s;
+}
+.nav-item:hover{background:var(--surface-2);color:var(--tx)}
+.nav-item.is-active{background:var(--brand-soft);color:var(--brand-2);border-color:var(--brand-line);font-weight:600}
+.nav-item svg{width:16px;height:16px;flex:0 0 auto;opacity:.85}
+.nav-item .badge{margin-left:auto;font-size:10.5px;color:var(--tx-3);font-variant-numeric:tabular-nums}
+.nav-item.is-active .badge{color:var(--brand-2)}
+.nav-sub{display:flex;flex-direction:column;gap:1px;margin:2px 0 8px 26px;padding-left:11px;border-left:1px solid var(--line)}
+.sub-item{
+  display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:var(--r-xs);
+  background:none;border:none;cursor:pointer;color:var(--tx-2);font-size:12.5px;text-align:left;
+  transition:color .12s,background .12s;
+}
+.sub-item:hover{color:var(--tx);background:var(--surface-2)}
+.sub-item.is-active{color:var(--brand-2);font-weight:600}
+.sub-item .dot{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.5}
+.sub-item.is-active .dot{opacity:1}
+.side-foot{margin-top:auto;padding:10px 8px 2px;border-top:1px solid var(--line)}
+.side-user{display:flex;align-items:center;gap:9px;padding:4px 2px}
+.avatar{
+  width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex:0 0 auto;
+  background:linear-gradient(135deg,var(--brand),#3d8bfd);color:#fff;font-size:12px;font-weight:700;
+}
+.side-user .who{min-width:0;flex:1 1 auto}
+.side-user .who b{display:block;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-user .who span{display:block;font-size:11px;color:var(--tx-3)}
+
+/* 主区域 */
+.main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column}
+.topbar{
+  position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:12px;
+  padding:11px 22px;border-bottom:1px solid var(--line);
+  background:color-mix(in srgb,var(--bg) 80%,transparent);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+}
+.crumbs{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--tx-3);min-width:0}
+.crumbs b{color:var(--tx);font-weight:600}
+.crumbs svg{width:12px;height:12px;opacity:.5}
+.top-actions{margin-left:auto;display:flex;align-items:center;gap:8px}
+.page{padding:22px 22px 64px;max-width:1200px;width:100%}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+.page-head h1{margin:0;font-size:21px;font-weight:650;letter-spacing:-.02em}
+.page-head .sub{margin-top:2px;color:var(--tx-3);font-size:12.5px}
+.page-actions{display:flex;gap:8px;align-items:center}
+
+/* ══════════ 按钮 / 表单 ══════════ */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;
+  border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--surface);
+  color:var(--tx);font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;
+  transition:background .12s,border-color .12s,transform .05s;
+}
+.btn:hover{background:var(--surface-2);border-color:var(--tx-3)}
+.btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.42;cursor:not-allowed}
+.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.btn.primary:hover{background:var(--brand-2);border-color:var(--brand-2)}
+.btn.ghost{background:none;border-color:transparent;color:var(--tx-2)}
+.btn.ghost:hover{background:var(--surface-2);color:var(--tx)}
+.btn.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,transparent)}
+.btn.danger:hover{background:var(--bad-soft)}
+.btn.sm{height:27px;padding:0 9px;font-size:12px}
+.btn.icon{width:32px;padding:0}
+.btn svg{width:14px;height:14px}
+.btn.block{width:100%}
+
+.input,select.input,textarea.input{
+  width:100%;height:32px;padding:0 10px;background:var(--surface);
+  border:1px solid var(--line-2);border-radius:var(--r-sm);outline:none;color:var(--tx);
+  font-size:12.5px;transition:border-color .12s,box-shadow .12s;
+}
+textarea.input{height:auto;padding:7px 10px;resize:vertical}
+.input::placeholder{color:var(--tx-3)}
+.input:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+.input:disabled{opacity:.55;cursor:not-allowed}
+.field{display:block;margin-bottom:13px}
+.field > span{display:block;font-size:12px;color:var(--tx-2);margin-bottom:5px;font-weight:500}
+
+/* 搜索框 */
+.search{position:relative;display:flex;align-items:center}
+.search svg{position:absolute;left:9px;width:14px;height:14px;color:var(--tx-3);pointer-events:none}
+.search input{height:32px;padding-left:28px;min-width:210px}
+
+/* ══════════ 卡片 / 指标 ══════════ */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);margin-bottom:14px;overflow:hidden}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 15px;border-bottom:1px solid var(--line)}
+.card-head h2{margin:0;font-size:13px;font-weight:600;letter-spacing:-.01em}
+.card-head .meta{font-size:11.5px;color:var(--tx-3)}
+.card-body{padding:15px}
+.card-body.flush{padding:0}
+
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px}
+.kpi{
+  position:relative;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  padding:14px 15px 13px;overflow:hidden;
+}
+.kpi .k{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--tx-2);margin-bottom:8px}
+.kpi .k svg{width:14px;height:14px;opacity:.7}
+.kpi .v{font-size:27px;line-height:1.15;font-weight:650;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.kpi .v small{font-size:13px;color:var(--tx-3);font-weight:500;margin-left:3px}
+.kpi .d{margin-top:5px;font-size:11.5px;color:var(--tx-3)}
+.kpi.accent{border-color:var(--brand-line);background:linear-gradient(180deg,var(--brand-soft),transparent 70%)}
+.kpi.accent .v{color:var(--brand-2)}
+.kpi .spark{position:absolute;right:12px;bottom:10px;display:flex;align-items:flex-end;gap:2px;height:22px;opacity:.85}
+.kpi .spark i{width:3px;border-radius:2px;background:var(--brand);opacity:.55}
+.kpi .spark i:nth-last-child(-n+2){opacity:1}
+
+/* 健康/特性 */
+.feat{display:flex;flex-wrap:wrap;gap:8px}
+.feat-item{
+  display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border:1px solid var(--line);
+  border-radius:99px;font-size:12px;background:var(--surface-2);
+}
+.feat-item .led{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.feat-item.bad .led{background:var(--warn)}
+.feat-item .need{color:var(--tx-3);font-size:11px}
+
+/* ══════════ 表 / 状态 ══════════ */
+.tbl-wrap{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{
+  text-align:left;padding:8px 15px;font-weight:600;font-size:11px;letter-spacing:.04em;text-transform:uppercase;
+  color:var(--tx-3);background:var(--surface-2);border-bottom:1px solid var(--line);white-space:nowrap;
+}
+td{padding:9px 15px;border-bottom:1px solid var(--line);vertical-align:middle}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover{background:var(--surface-2)}
+.mono{font-family:var(--mono);font-size:11.5px;letter-spacing:-.01em}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border-radius:99px;font-size:11px;font-weight:600;white-space:nowrap}
+.pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.pill.ok{background:var(--ok-soft);color:var(--ok)}
+.pill.warn{background:var(--warn-soft);color:var(--warn)}
+.pill.bad{background:var(--bad-soft);color:var(--bad)}
+.pill.info{background:var(--info-soft);color:var(--info)}
+.pill.mute{background:var(--surface-3);color:var(--tx-2)}
+.empty{padding:28px 15px;text-align:center;color:var(--tx-3);font-size:12.5px}
+.empty svg{display:block;width:26px;height:26px;margin:0 auto 8px;opacity:.35}
+.loading{padding:26px 15px;text-align:center;color:var(--tx-3);font-size:12.5px}
+.spin{
+  display:inline-block;width:13px;height:13px;border:2px solid var(--line-2);border-top-color:var(--brand);
+  border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px;
+}
+@keyframes sp{to{transform:rotate(360deg)}}
+
+/* ══════════ 设置：分组 + 字段 ══════════ */
+.settings-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.settings-toolbar .grow{flex:1}
+.save-hint{font-size:11.5px;color:var(--tx-3)}
+.save-hint b{color:var(--brand-2)}
+
+.set-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);margin-bottom:12px;overflow:hidden}
+.set-head{display:flex;align-items:center;gap:9px;padding:11px 15px;border-bottom:1px solid var(--line)}
+.set-head h2{margin:0;font-size:13px;font-weight:600}
+.set-head .cnt{margin-left:auto;font-size:11px;color:var(--tx-3);background:var(--surface-2);border:1px solid var(--line);padding:1px 7px;border-radius:99px}
+.set-head svg{width:15px;height:15px;color:var(--tx-2)}
+.set-rows{padding:2px 0}
+.set-row{
+  display:flex;align-items:center;gap:14px;padding:9px 15px;border-bottom:1px solid var(--line);
+}
+.set-row:last-child{border-bottom:none}
+.set-main{min-width:0;flex:1 1 auto}
+.set-name{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:500;color:var(--tx)}
+.set-key{font-family:var(--mono);font-size:10.5px;color:var(--tx-3)}
+.set-desc{font-size:11.5px;color:var(--tx-3);margin-top:1px}
+.ov-badge{font-size:10px;font-weight:600;color:var(--brand-2);background:var(--brand-soft);border:1px solid var(--brand-line);padding:0 5px;border-radius:4px}
+.set-ctl{flex:0 0 auto;display:flex;align-items:center;gap:8px}
+.set-ctl .input{width:130px;height:30px;text-align:right;font-family:var(--mono);font-size:12px}
+.set-ctl .input.text{width:220px;text-align:left}
+.set-ctl .def{font-size:10.5px;color:var(--tx-3);min-width:40px;text-align:right}
+
+/* 开关 */
+.toggle{position:relative;width:34px;height:20px;border-radius:99px;border:1px solid var(--line-2);background:var(--surface-2);cursor:pointer;transition:background .15s,border-color .15s;flex:0 0 auto}
+.toggle::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--tx-2);transition:transform .15s,background .15s}
+.toggle.on{background:var(--brand);border-color:var(--brand)}
+.toggle.on::after{transform:translateX(14px);background:#fff}
+
+/* 三档 segmented */
+.seg-ctl{display:inline-flex;padding:2px;gap:2px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm)}
+.seg-ctl button{
+  height:24px;padding:0 9px;border:none;background:none;border-radius:4px;cursor:pointer;
+  font-size:11.5px;color:var(--tx-2);transition:background .12s,color .12s;
+}
+.seg-ctl button:hover{color:var(--tx)}
+.seg-ctl button.on{background:var(--brand);color:#fff;font-weight:600}
+
+/* 环境变量 */
+.env-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.env-toolbar .search{flex:1 1 220px;max-width:340px}
+.env-toolbar .search input{width:100%}
+.env-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:8px}
+.env-item{
+  display:flex;flex-direction:column;gap:5px;padding:9px 11px;border:1px solid var(--line);
+  border-radius:var(--r-sm);background:var(--surface);
+}
+.env-item .k{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;color:var(--tx-2);word-break:break-all}
+.env-item .k .tag{font-family:var(--sans);font-size:10px;padding:0 5px;border-radius:4px;background:var(--surface-3);color:var(--tx-3);font-weight:600}
+.env-item .k .tag.secret{background:var(--warn-soft);color:var(--warn)}
+.env-item .k .tag.lock{background:var(--bad-soft);color:var(--bad)}
+.env-item .input{height:30px;font-family:var(--mono);font-size:11.5px}
+.env-item.changed{border-color:var(--brand-line)}
+.sticky-save{
+  position:sticky;bottom:14px;display:flex;align-items:center;gap:10px;margin-top:12px;
+  padding:9px 12px;border:1px solid var(--brand-line);border-radius:var(--r);
+  background:color-mix(in srgb,var(--surface) 92%,var(--brand-soft));box-shadow:var(--shadow);
+  z-index:10;
+}
+.sticky-save .txt{flex:1;font-size:12px;color:var(--tx-2)}
+.sticky-save .txt b{color:var(--brand-2)}
+
+/* ══════════ 风险表 & 其他 ══════════ */
+.risk-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.risk-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:11px 13px}
+.risk-card .k{font-size:11.5px;color:var(--tx-3);margin-bottom:4px}
+.risk-card .v{font-size:21px;font-weight:650;font-variant-numeric:tabular-nums}
+.risk-card.lv-high .v{color:var(--bad)}
+.risk-card.lv-med .v{color:var(--warn)}
+.risk-card.lv-low .v{color:var(--info)}
+
+.tabs-line{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:14px}
+.tabs-line button{
+  padding:7px 12px;border:none;background:none;cursor:pointer;color:var(--tx-3);
+  font-size:12.5px;font-weight:500;border-bottom:2px solid transparent;margin-bottom:-1px;
+  transition:color .12s,border-color .12s;
+}
+.tabs-line button:hover{color:var(--tx)}
+.tabs-line button.on{color:var(--tx);border-bottom-color:var(--brand)}
+.tabs-line button .cnt{font-size:10.5px;color:var(--tx-3);margin-left:4px}
+
+/* Toast */
+.toast{
+  position:fixed;left:50%;bottom:22px;transform:translate(-50%,16px);z-index:100;
+  display:flex;align-items:center;gap:8px;padding:9px 14px;border-radius:9px;
+  background:var(--tx);color:var(--bg);font-size:12.5px;font-weight:500;
+  box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;
+  max-width:80vw;
+}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast svg{width:14px;height:14px}
+
+/* 抽屉（详情） */
+.drawer-mask{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:60;display:flex;justify-content:flex-end}
+.drawer{width:min(460px,92vw);height:100%;background:var(--bg-elev);border-left:1px solid var(--line);padding:18px;overflow:auto;box-shadow:var(--shadow)}
+.drawer h3{margin:0 0 10px;font-size:14px;font-weight:650}
+.drawer pre{font-family:var(--mono);font-size:11.5px;white-space:pre-wrap;word-break:break-all;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;margin:0;color:var(--tx-2)}
+
+/* ══════════ 响应式 ══════════ */
+@media (max-width:860px){
+  .shell{flex-direction:column}
+  .side{width:100%;height:auto;flex:0 0 auto;position:static;flex-direction:row;align-items:center;overflow-x:auto;padding:8px 10px;border-right:none;border-bottom:1px solid var(--line);gap:4px}
+  .side-brand{border:none;padding:0 8px 0 2px;margin:0;flex:0 0 auto}
+  .side-brand b,.side-label,.side-foot{display:none}
+  .side nav{display:flex;gap:2px}
+  .nav-item{width:auto;margin-bottom:0;border:none}
+  .nav-item .badge{display:none}
+  .nav-sub{display:none}
+  .page{padding:16px 14px 56px}
+  .set-row{flex-wrap:wrap}
+  .set-ctl{width:100%;justify-content:flex-end}
+  .set-ctl .input{width:120px}
+}
+</style>
+</head>
+<body>
+<div id="app" v-cloak>
+
+  <!-- ══════════ 登录 ══════════ -->
+  <div class="auth" v-if="!session">
+    <div class="auth-card">
+      <div class="auth-brand"><img src="/favicon.ico" alt=""/><b>ClassSoftwareHub</b><span>Admin</span></div>
+      <h1>登录控制台</h1>
+      <p class="sub">需要管理员凭据才能管理激活码、设备、风控与运行参数。</p>
+      <form @submit.prevent="login">
+        <label class="field"><span>用户名</span>
+          <input class="input" v-model="loginForm.user" autocomplete="username" required/>
+        </label>
+        <label class="field"><span>密码</span>
+          <input class="input" type="password" v-model="loginForm.pass" autocomplete="current-password" required/>
+        </label>
+        <button class="btn primary block" type="submit" :disabled="busy" style="height:36px;margin-top:4px">
+          <span v-if="busy" class="spin"></span>{{ busy ? '登录中…' : '登录' }}
+        </button>
+        <div class="err" style="color:var(--bad);font-size:12px;min-height:16px;margin-top:8px">{{ loginError }}</div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ══════════ 应用 ══════════ -->
+  <div class="shell" v-else>
+    <!-- 侧栏 -->
+    <aside class="side">
+      <div class="side-brand">
+        <img src="/favicon.ico" alt=""/>
+        <b>ClassSoftwareHub</b><i>Admin</i>
+      </div>
+      <nav>
+        <div class="side-label">控制台</div>
+        <button v-for="p in navPages" :key="p.id" class="nav-item"
+                :class="{'is-active': current===p.id}" @click="go(p.id)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" v-html="p.icon"></svg>
+          <span>{{ p.name }}</span>
+        </button>
+
+        <div class="side-label">设置</div>
+        <button v-for="s in settingsNav" :key="s.id" class="nav-item"
+                :class="{'is-active': current==='settings' && currentSub===s.id}" @click="go('settings', s.id)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" v-html="s.icon"></svg>
+          <span>{{ s.name }}</span>
+        </button>
+      </nav>
+      <div class="side-foot">
+        <div class="side-user">
+          <div class="avatar">{{ (session.user || 'A').slice(0,1).toUpperCase() }}</div>
+          <div class="who"><b>{{ session.user }}</b><span>{{ licenseLabel }}</span></div>
+          <button class="btn icon sm ghost" title="退出登录" @click="logout">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 主区域 -->
+    <div class="main">
+      <header class="topbar">
+        <div class="crumbs">
+          <span>控制台</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+          <b>{{ crumbTitle }}</b>
+        </div>
+        <div class="top-actions">
+          <button class="btn ghost sm" @click="refreshCurrent" :disabled="busy" title="刷新">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="page">
+
+        <!-- ── 总览 ── -->
+        <section v-if="current==='overview'">
+          <div class="page-head">
+            <div><h1>总览</h1><div class="sub">服务健康、激活与在线概况</div></div>
+            <div class="page-actions">
+              <button class="btn primary sm" @click="loadOverview" :disabled="ovLoading">
+                <span v-if="ovLoading" class="spin"></span>刷新数据
+              </button>
+            </div>
+          </div>
+
+          <div class="kpis">
+            <div class="kpi accent">
+              <div class="k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg>激活码总数</div>
+              <div class="v">{{ ov.codesTotal }}<small>已用 {{ ov.codesUsed }}</small></div>
+              <div class="d">未使用 {{ ov.codesTotal - ov.codesUsed }} · 已撤销 {{ ov.codesRevoked }}</div>
+              <div class="spark"><i v-for="i in 8" :key="i" :style="{height:(4+((i*5)%18))+'px'}"></i></div>
+            </div>
+            <div class="kpi">
+              <div class="k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>设备</div>
+              <div class="v">{{ ov.devicesTotal }}<small>7 天活跃 {{ ov.devicesActive }}</small></div>
+              <div class="d">已封禁 {{ ov.devicesBanned }}</div>
+            </div>
+            <div class="kpi">
+              <div class="k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>在线</div>
+              <div class="v">{{ ov.online }}<small>设备</small></div>
+              <div class="d">最近 5 分钟活跃</div>
+            </div>
+            <div class="kpi">
+              <div class="k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 6v6c0 5 3.4 9.4 8 10 4.6-.6 8-5 8-10V6l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg>运行状态</div>
+              <div class="v">{{ ov.healthy ? '正常' : '异常' }}</div>
+              <div class="d">{{ ov.badFeatures ? ov.badFeatures + ' 项服务需关注' : '所有服务就绪' }} · {{ ov.runtime }}</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>功能状态</h2><span class="meta">来自 /api/status</span></div>
+            <div class="card-body">
+              <div class="feat">
+                <div class="feat-item" v-for="f in ov.features" :key="f.key" :class="{bad: !f.ok}">
+                  <span class="led"></span>{{ f.name }}
+                  <span class="need" v-if="!f.ok && f.need && f.need.length">缺少 {{ f.need.join(' / ') }}</span>
+                </div>
+                <div class="feat-item" v-if="!ov.features.length"><span class="led" style="background:var(--tx-3)"></span>无数据</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>最近操作</h2><span class="meta">{{ auditItems.length }} 条</span></div>
+            <div class="card-body flush">
+              <div v-if="!auditItems.length" class="empty">暂无操作记录</div>
+              <div class="tbl-wrap" v-else>
+                <table><thead><tr><th>时间</th><th>操作</th><th>管理员</th><th>明细</th></tr></thead>
+                  <tbody><tr v-for="(a, i) in auditItems" :key="i">
+                    <td class="mono">{{ fmtTime(a.at || a.ts) }}</td>
+                    <td><span class="pill info">{{ a.act || a.evt || a.kind || a.action || '—' }}</span></td>
+                    <td>{{ a.by || a.user || '—' }}</td>
+                    <td style="color:var(--tx-2)">{{ fmtDetail(a.detail) }}</td>
+                  </tr></tbody></table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ── 激活码 ── -->
+        <section v-if="current==='codes'">
+          <div class="page-head">
+            <div><h1>激活码</h1><div class="sub">签发、核对与撤销</div></div>
+            <div class="page-actions">
+              <button class="btn primary" @click="createCodes" :disabled="busy || !codeForm.count">签发新码</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>签发</h2><span class="meta">批量生成授权激活码</span></div>
+            <div class="card-body">
+              <div class="field"><span>数量（1–50）</span><input class="input" type="number" min="1" max="50" v-model.number="codeForm.count" style="width:130px"/></div>
+              <div class="field"><span>备注（可选）</span><input class="input" v-model="codeForm.note" placeholder="例如：给某位用户 / 活动批次"/></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>激活码列表</h2><span class="meta">{{ codes.length }} 个</span></div>
+            <div class="card-body flush">
+              <div v-if="codeLoading" class="loading"><span class="spin"></span>加载中…</div>
+              <div v-else-if="!codes.length" class="empty">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg>
+                还没有激活码，点击右上角「签发新码」。
+              </div>
+              <div class="tbl-wrap" v-else>
+                <table><thead><tr><th>序列号</th><th>激活码</th><th>备注</th><th>状态</th><th>签发时间</th><th>操作</th></tr></thead>
+                  <tbody><tr v-for="c in codes" :key="c.s">
+                    <td class="mono">#{{ c.s }}</td>
+                    <td class="mono" style="color:var(--brand-2)">{{ c.c || '—' }}</td>
+                    <td style="color:var(--tx-2)">{{ c.note || '—' }}</td>
+                    <td>
+                      <span class="pill" :class="codeBadge(c).cls">{{ codeBadge(c).text }}</span>
+                    </td>
+                    <td class="mono" style="color:var(--tx-3)">{{ fmtTime(c.at) }}</td>
+                    <td>
+                      <button class="btn sm danger" v-if="!c.r && !c.u" @click="revokeCode(c.s)">撤销</button>
+                      <span v-else-if="c.r" class="mono" style="color:var(--tx-3)">已撤销</span>
+                    </td>
+                  </tr></tbody></table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ── 设备 ── -->
+        <section v-if="current==='devices'">
+          <div class="page-head">
+            <div><h1>设备</h1><div class="sub">已登记设备、在线状态与封禁管理</div></div>
+            <div class="page-actions">
+              <button class="btn sm" @click="loadDevices" :disabled="devLoading">刷新</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h2>设备列表</h2>
+              <div class="search" style="margin-left:auto">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+                <input class="input" v-model="devFilter" placeholder="搜索设备 ID / IP"/>
+              </div>
+            </div>
+            <div class="card-body flush">
+              <div v-if="devLoading" class="loading"><span class="spin"></span>加载中…</div>
+              <div v-else-if="!filteredDevices.length" class="empty">没有匹配的设备</div>
+              <div class="tbl-wrap" v-else>
+                <table><thead><tr><th>设备码</th><th>构建 / 版本</th><th>最近活跃</th><th>在线</th><th>风险</th><th>状态</th><th>操作</th></tr></thead>
+                  <tbody><tr v-for="d in filteredDevices" :key="d.d">
+                    <td class="mono">{{ d.d }}</td>
+                    <td><span class="mono" style="color:var(--tx-2)">{{ d.build || '—' }}</span><span v-if="d.ver" style="color:var(--tx-3);margin-left:6px">{{ d.ver }}</span></td>
+                    <td>{{ fmtAgo(d.at) }}</td>
+                    <td><span class="pill" :class="d.online ? 'ok' : 'mute'">{{ d.online ? '在线' : '离线' }}</span></td>
+                    <td><span class="pill" :class="riskCls(d.risk)">{{ d.risk ? (d.risk.level || 'low') : '—' }}</span></td>
+                    <td><span class="pill" :class="isBanned(d) ? 'bad' : 'ok'">{{ isBanned(d) ? '已封禁' : '正常' }}</span></td>
+                    <td>
+                      <button class="btn sm danger" v-if="!isBanned(d)" @click="banDevice(d.d)">封禁</button>
+                      <button class="btn sm" v-else @click="unbanDevice(d.d)">解封</button>
+                    </td>
+                  </tr></tbody></table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ── 风控 ── -->
+        <section v-if="current==='risk' || current==='bans'">
+          <div class="page-head">
+            <div><h1>{{ current==='risk' ? '风险事件' : 'IP 封禁' }}</h1><div class="sub">{{ current==='risk' ? '按风险等级汇总的异常来源' : '来自风控自动封禁与手动封禁的地址' }}</div></div>
+            <div class="page-actions">
+              <button class="btn sm" @click="loadRisk" :disabled="riskLoading">刷新</button>
+            </div>
+          </div>
+
+          <template v-if="current==='risk'">
+            <div class="risk-cards">
+              <div class="risk-card lv-high"><div class="k">高风险</div><div class="v">{{ riskCounts.high || 0 }}</div></div>
+              <div class="risk-card lv-med"><div class="k">中风险</div><div class="v">{{ riskCounts.medium || 0 }}</div></div>
+              <div class="risk-card lv-low"><div class="k">低风险</div><div class="v">{{ riskCounts.low || 0 }}</div></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>风险项</h2><span class="meta">{{ riskItems.length }} 条</span></div>
+              <div class="card-body flush">
+                <div v-if="riskLoading" class="loading"><span class="spin"></span>加载中…</div>
+                <div v-else-if="!riskItems.length" class="empty">当前没有风险记录</div>
+                <div class="tbl-wrap" v-else>
+                  <table><thead><tr><th>IP / 设备</th><th>等级</th><th>分数</th><th>原因</th><th>时间</th></tr></thead>
+                    <tbody><tr v-for="(r, i) in riskItems" :key="i">
+                      <td class="mono">{{ r.ip || r.device || r.id || '—' }}</td>
+                      <td><span class="pill" :class="r.level === 'high' ? 'bad' : (r.level === 'medium' ? 'warn' : 'info')">{{ r.level || 'low' }}</span></td>
+                      <td class="mono">{{ r.s != null ? r.s : (r.score != null ? r.score : '—') }}</td>
+                      <td style="color:var(--tx-2)">{{ (r.reasons || r.reason || []).join ? (r.reasons || r.reason || []).join('、') : (r.reason || '') }}</td>
+                      <td class="mono" style="color:var(--tx-3)">{{ fmtTime(r.at || r.ts) }}</td>
+                    </tr></tbody></table>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="card">
+              <div class="card-head"><h2>IP 封禁记录</h2><span class="meta">活跃 {{ ipBansActive }} / 共 {{ ipBans.length }}</span></div>
+              <div class="card-body flush">
+                <div v-if="!ipBans.length" class="empty">当前没有封禁记录</div>
+                <div class="tbl-wrap" v-else>
+                  <table><thead><tr><th>IP</th><th>状态</th><th>来源</th><th>原因</th><th>到期</th><th>操作</th></tr></thead>
+                    <tbody><tr v-for="(b, i) in ipBans" :key="b.ip || i">
+                      <td class="mono">{{ b.ip }}</td>
+                      <td><span class="pill" :class="b.active ? 'bad' : 'mute'">{{ b.active ? '封禁中' : '已过期' }}</span></td>
+                      <td>{{ b.src || b.by || '—' }}</td>
+                      <td style="color:var(--tx-2)">{{ b.reason || '—' }}</td>
+                      <td class="mono" style="color:var(--tx-3)">{{ b.until ? fmtTime(b.until) : '—' }}</td>
+                      <td><button class="btn sm" v-if="b.active" @click="unbanIp(b.ip)">解封</button></td>
+                    </tr></tbody></table>
+                </div>
+              </div>
+            </div>
+          </template>
+        </section>
+
+        <!-- ── 设置（非环境变量）── -->
+        <section v-if="current==='settings' && currentSub!=='env'">
+          <div class="page-head">
+            <div><h1>{{ subTitle }}</h1><div class="sub">{{ subSubtitle }}</div></div>
+            <div class="page-actions">
+              <button class="btn sm ghost" @click="loadSettings" :disabled="setLoading">重新加载</button>
+              <button class="btn primary" @click="saveSettings" :disabled="busy || !dirtyCount">
+                保存改动<template v-if="dirtyCount"> · {{ dirtyCount }}</template>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="setLoading" class="loading"><span class="spin"></span>加载中…</div>
+          <template v-else>
+            <div class="save-hint" style="margin-bottom:10px" v-if="setMeta.updatedAt">
+              上次修改：{{ fmtTime(setMeta.updatedAt) }} · <b>{{ setMeta.updatedBy || 'admin' }}</b> · 已覆盖 {{ setMeta.overrides }} 项
+            </div>
+            <div class="set-card" v-for="g in visibleGroups" :key="g.id">
+              <div class="set-head">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" v-html="groupIcon(g.id)"></svg>
+                <h2>{{ g.title }}</h2>
+                <span class="cnt">{{ g.fields.length }} 项</span>
+              </div>
+              <div class="set-rows">
+                <div class="set-row" v-for="f in g.fields" :key="f.key">
+                  <div class="set-main">
+                    <div class="set-name">
+                      <span>{{ fieldLabel(f.key) }}</span>
+                      <span class="ov-badge" v-if="f.overridden">已覆盖</span>
+                    </div>
+                    <div class="set-key">{{ f.key }}</div>
+                    <div class="set-desc" v-if="fieldHint(f.key)">{{ fieldHint(f.key) }}</div>
+                  </div>
+                  <div class="set-ctl">
+                    <template v-if="fieldKind(f) === 'bool'">
+                      <button class="toggle" :class="{on: boolValue(f)}" @click="toggleField(f)" :aria-checked="boolValue(f)"></button>
+                    </template>
+                    <template v-else-if="fieldKind(f) === 'mode'">
+                      <div class="seg-ctl">
+                        <button v-for="o in MODES" :key="o.v" :class="{on: String(modeValue(f)) === o.v}" @click="setField(f.key, o.v)">{{ o.t }}</button>
+                      </div>
+                    </template>
+                    <template v-else-if="fieldKind(f) === 'enum'">
+                      <select class="input" :value="String(enumValue(f))" @change="setField(f.key, $event.target.value)">
+                        <option v-for="o in fieldOptions(f.key)" :key="o" :value="o">{{ o }}</option>
+                      </select>
+                    </template>
+                    <template v-else>
+                      <input class="input text" :type="fieldKind(f) === 'text' ? 'text' : 'number'"
+                             v-model="draft[f.key]" @input="touch(f.key)"
+                             :placeholder="placeholderOf(f)"/>
+                    </template>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+        </section>
+
+        <!-- ── 环境变量 ── -->
+        <section v-if="current==='settings' && currentSub==='env'">
+          <div class="page-head">
+            <div><h1>环境变量</h1><div class="sub">{{ envNote }}</div></div>
+            <div class="page-actions">
+              <button class="btn sm ghost" @click="loadEnv" :disabled="envLoading">重新加载</button>
+            </div>
+          </div>
+          <div v-if="envLoading" class="loading"><span class="spin"></span>加载中…</div>
+          <template v-else>
+            <div class="env-toolbar">
+              <div class="search">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+                <input class="input" v-model="envFilter" placeholder="搜索变量名…"/>
+              </div>
+              <span class="save-hint">{{ envFields.length }} 个变量 · {{ filteredEnv.length }} 个匹配</span>
+            </div>
+            <div class="card">
+              <div class="card-body">
+                <div class="env-grid" v-if="filteredEnv.length">
+                  <div class="env-item" v-for="f in filteredEnv" :key="f.key" :class="{changed: envChanged(f.key)}">
+                    <div class="k">
+                      <span>{{ f.key }}</span>
+                      <span class="tag secret" v-if="f.secret">密钥</span>
+                      <span class="tag" v-if="f.locked">锁定</span>
+                    </div>
+                    <input class="input" :type="f.secret ? 'password' : 'text'"
+                           :value="envDraft[f.key]" :disabled="f.locked"
+                           :placeholder="f.empty ? '（空）' : '保持原值：' + f.value"
+                           @input="envDraft[f.key] = $event.target.value; touchEnv(f.key)"/>
+                  </div>
+                </div>
+                <div v-else class="empty">没有匹配的环境变量</div>
+              </div>
+            </div>
+            <div class="sticky-save" v-if="envDirtyCount">
+              <span class="txt"><b>{{ envDirtyCount }}</b> 个变量待保存 · 保存后由后台队列落盘并重启服务</span>
+              <button class="btn sm" @click="loadEnv">放弃</button>
+              <button class="btn primary sm" @click="saveEnv" :disabled="busy">保存并应用</button>
+            </div>
+          </template>
+        </section>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" :class="{show: toastVisible}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 5 5L20 7"/></svg>
+    {{ toastMsg }}
+  </div>
+
+</div>
+
+<script src="/assets/vendor/vue.global.prod.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  var MODES = [{v:'0',t:'仅记录'},{v:'1',t:'正常'},{v:'2',t:'严格'}];
+
+  var ICON = {
+    overview: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+    codes: '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2M13 11v2M13 17v2"/>',
+    devices: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+    risk: '<path d="M12 2 4 6v6c0 5 3.4 9.4 8 10 4.6-.6 8-5 8-10V6l-8-4Z"/><path d="M12 8v4M12 16h.01"/>',
+    bans: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>',
+    quota: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+    riskSet: '<path d="M12 2 4 6v6c0 5 3.4 9.4 8 10 4.6-.6 8-5 8-10V6l-8-4Z"/>',
+    lic: '<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    env: '<path d="m8 6-6 6 6 6M16 6l6 6-6 6"/>'
+  };
+
+  // 字段显示名与说明（只影响 UI 文案，不改 API）
+  var LABELS = {
+    dlDailyLimit:'每日下载上限', dlIpDailyCap:'单 IP 每日上限', dlTicketMinutes:'下载票据有效期（分钟）', dlMode:'下载模式',
+    submitMaxPerDay:'每日投稿上限', submitMaxPending:'待审投稿上限', submitRequireSource:'必须填写来源',
+    echoMaxPerDay:'回声洞每日上限', echoMaxLen:'回声洞字数上限', feedbackMaxPerDay:'反馈每日上限',
+    annTextMax:'公告字数上限', annTtlSec:'公告存活秒数', annRateSec:'公告发送间隔（秒）', annPairDeviceMax:'配对设备上限', annNewPairPerIpDay:'每日新配对上限',
+    repDlTicketMin:'下载票据信誉分', repDlTicketDay:'下载票据日上限', repOssSignMin:'上传签名信誉分', repOssSignDay:'上传签名日上限',
+    repMirrorSignMin:'加速签名信誉分', repMirrorSignDay:'加速签名日上限', repSubmitMin:'投稿信誉分', repSubmitDay:'投稿日上限',
+    repEchoMin:'回声洞信誉分', repEchoDay:'回声洞日上限', repFeedbackMin:'反馈信誉分', repFeedbackDay:'反馈日上限',
+    repActivateMin:'激活信誉分', repActivateDay:'激活日上限',
+    licEnforce:'强制授权校验', licEnforceAt:'生效起始时间', licDays:'授权天数', licOfficialDays:'官方令牌天数',
+    licTryPerDay:'每日试用次数', licDeviceRegPerIpDay:'单 IP 每日注册设备', licTouchHours:'设备活跃保留小时',
+    licLegacyUntil:'旧版兼容截止', licBrowserStrict:'浏览器来源严格校验', licCodeMaxDevices:'单个激活码最多设备',
+    admSessionHours:'后台会话小时数', admLoginFailLimit:'登录失败上限', admLoginFailWindowMin:'登录失败统计窗口（分钟）',
+    riskMlOn:'机器学习评分', riskAutoBan:'自动封禁总开关', riskMlAct:'模型行动阈值', riskBanBaseMin:'基础封禁分钟', riskBanMaxMin:'封禁上限分钟',
+    riskAllowIps:'IP 白名单', riskSshBan:'SSH 暴力封禁', riskSshHits:'SSH 阈值', riskSshInvalidHits:'SSH 非法用户阈值', riskSshBanMin:'SSH 封禁分钟', riskSshWindowMin:'SSH 统计窗口',
+    riskBanMinHits:'最小命中次数', riskBanMinPaths:'最小路径数', riskTrustHours:'信誉信任小时', riskActionLine:'行动分界线', riskThrottleLine:'限流分界线',
+    riskMinEvidence:'最小证据数', riskOssBan:'OSS 面封禁', riskOssHits:'OSS 阈值', riskDlBan:'下载面封禁', riskDlHits:'下载阈值',
+    riskMirrorBan:'加速面封禁', riskMirrorHits:'加速阈值', riskSiteBan:'站点面封禁', riskSiteHits:'站点阈值', riskSiteCriticalHits:'站点严重阈值',
+    riskDeviceLink:'设备随 IP 联动封禁', riskLearnOn:'自学习', riskLearnMin:'自学习最小样本',
+    riskWebBan:'Web 面封禁', riskWebHits:'Web 阈值', riskWebBanMin:'Web 封禁分钟', riskWwwBan:'WWW 面封禁', riskWwwHits:'WWW 阈值', riskWwwBanMin:'WWW 封禁分钟',
+    riskGeneralBan:'通用面封禁', riskGeneralHits:'通用阈值', riskGeneralBanMin:'通用封禁分钟', riskNetCcBan:'网段 CC 封禁', riskNetCcMinIps:'网段最小 IP 数',
+    riskNetCcMinHits:'网段最小命中', riskNetCcWindowMin:'网段统计窗口', riskNetCcBanMin:'网段封禁分钟',
+    riskSshMode:'SSH 接管模式', riskOssMode:'OSS 接管模式', riskDlMode:'下载接管模式', riskMirrorMode:'加速接管模式', riskSiteMode:'站点接管模式',
+    riskWebMode:'Web 接管模式', riskWwwMode:'WWW 接管模式', riskGeneralMode:'通用接管模式', riskNetCcMode:'网段 CC 接管模式'
+  };
+  var HINTS = {
+    riskAllowIps:'逗号分隔，支持 CIDR；这些 IP 不参与风控',
+    riskMlAct:'0.5–0.999，越低越容易触发自动封禁',
+    riskSshWindowMin:'0 表示用环境变量 CSH_RISK_SSH_WINDOW_MS',
+    dlMode:'backend=后端直连 OSS；auto=自动选择；relay=中继转发',
+    licEnforce:'开启后未授权的客户端提交/上传会被拒绝'
+  };
+  var BOOL_FIELDS = {
+    riskMlOn:1, riskAutoBan:1, riskSshBan:1, riskOssBan:1, riskDlBan:1, riskMirrorBan:1, riskSiteBan:1,
+    riskDeviceLink:1, riskLearnOn:1, riskWebBan:1, riskWwwBan:1, riskGeneralBan:1, riskNetCcBan:1,
+    submitRequireSource:1, licEnforce:1, licBrowserStrict:1
+  };
+  var MODE_FIELDS = { riskSshMode:1, riskOssMode:1, riskDlMode:1, riskMirrorMode:1, riskSiteMode:1, riskWebMode:1, riskWwwMode:1, riskGeneralMode:1, riskNetCcMode:1 };
+  var TEXT_FIELDS = { riskAllowIps:1, licEnforceAt:1, licLegacyUntil:1 };
+  var ENUM_FIELDS = { dlMode:['backend','auto','relay','direct'] };
+  // 默认值（来自后端 SETTING_FIELDS / 环境变量默认），仅作输入框占位提示。
+  var DEFAULTS = {
+    dlDailyLimit:'25', dlIpDailyCap:'0', dlTicketMinutes:'15', dlMode:'auto',
+    signPerIpPerDay:'20', signGlobalPerDay:'3000', signGlobalGbPerDay:'20',
+    submitMaxPerDay:'6', submitMaxPending:'3', submitRequireSource:'true',
+    echoMaxPerDay:'10', echoMaxLen:'200', feedbackMaxPerDay:'10',
+    annTextMax:'100', annTtlSec:'180', annRateSec:'10', annPairDeviceMax:'128', annNewPairPerIpDay:'100',
+    repDlTicketMin:'60', repDlTicketDay:'1200', repOssSignMin:'40', repOssSignDay:'800',
+    repMirrorSignMin:'40', repMirrorSignDay:'800', repSubmitMin:'6', repSubmitDay:'30',
+    repEchoMin:'20', repEchoDay:'200', repFeedbackMin:'10', repFeedbackDay:'100',
+    repActivateMin:'10', repActivateDay:'60',
+    licEnforce:'false', licEnforceAt:'', licDays:'365', licOfficialDays:'30', licTryPerDay:'30',
+    licDeviceRegPerIpDay:'500', licTouchHours:'6', licLegacyUntil:'', licBrowserStrict:'true', licCodeMaxDevices:'5',
+    admSessionHours:'12', admLoginFailLimit:'10', admLoginFailWindowMin:'30',
+    riskMlOn:'true', riskAutoBan:'true', riskMlAct:'0.9', riskBanBaseMin:'10', riskBanMaxMin:'60',
+    riskAllowIps:'', riskSshBan:'true', riskSshHits:'8', riskSshInvalidHits:'3', riskSshBanMin:'60',
+    riskSshWindowMin:'15', riskBanMinHits:'3', riskBanMinPaths:'2', riskTrustHours:'24',
+    riskActionLine:'70', riskThrottleLine:'35', riskMinEvidence:'2',
+    riskOssBan:'true', riskOssHits:'4', riskDlBan:'true', riskDlHits:'8',
+    riskMirrorBan:'true', riskMirrorHits:'6', riskSiteBan:'true', riskSiteHits:'6', riskSiteCriticalHits:'2',
+    riskDeviceLink:'true', riskLearnOn:'true', riskLearnMin:'20',
+    riskWebBan:'true', riskWebHits:'6', riskWebBanMin:'30', riskWwwBan:'true', riskWwwHits:'6', riskWwwBanMin:'30',
+    riskGeneralBan:'true', riskGeneralHits:'8', riskGeneralBanMin:'60',
+    riskNetCcBan:'true', riskNetCcMinIps:'4', riskNetCcMinHits:'24', riskNetCcWindowMin:'10', riskNetCcBanMin:'180',
+    riskSshMode:'1', riskOssMode:'1', riskDlMode:'1', riskMirrorMode:'1', riskSiteMode:'1',
+    riskWebMode:'1', riskWwwMode:'1', riskGeneralMode:'1', riskNetCcMode:'1'
+  };
+
+  var GROUP_ICON = { download:'quota', submit:'quota', community:'quota', announce:'quota', reputation:'quota', license:'lic', admin:'quota', risk:'riskSet' };
+
+  function deepCopy(o){ return JSON.parse(JSON.stringify(o)); }
+
+  var app = Vue.createApp({
+    data: function(){
+      return {
+        MODES: MODES,
+        session:null,
+        loginForm:{user:'admin', pass:''},
+        loginError:'', busy:false,
+        toastMsg:'', toastVisible:false, toastTimer:null,
+        current:'overview', currentSub:'quota',
+        navPages:[
+          {id:'overview', name:'总览', icon:ICON.overview},
+          {id:'codes', name:'激活码', icon:ICON.codes},
+          {id:'devices', name:'设备', icon:ICON.devices},
+          {id:'risk', name:'风险事件', icon:ICON.risk},
+          {id:'bans', name:'IP 封禁', icon:ICON.bans}
+        ],
+        settingsNav:[
+          {id:'quota', name:'配额与限流', icon:ICON.quota},
+          {id:'risk', name:'风控与安全', icon:ICON.riskSet},
+          {id:'lic', name:'授权激活', icon:ICON.lic},
+          {id:'env', name:'环境变量', icon:ICON.env}
+        ],
+        ov:{}, ovLoading:false, auditItems:[],
+        codes:[], codeLoading:false, codeForm:{count:1, note:''},
+        devices:[], online:[], devLoading:false, devFilter:'',
+        riskItems:[], riskCounts:{}, riskLoading:false,
+        ipBans:[], ipBansActive:0, ipBansLoading:false,
+        setLoading:false, settingsGroups:[], draft:{}, original:{}, touched:{},
+        setMeta:{updatedAt:0, updatedBy:'', overrides:0},
+        envLoading:false, envFields:[], envDraft:{}, envTouched:{}, envFilter:'', envNote:'', envPath:''
+      };
+    },
+    computed: {
+      crumbTitle: function(){
+        if(this.current==='settings') return '设置 / ' + this.subTitle;
+        var m={overview:'总览',codes:'激活码',devices:'设备',risk:'风险事件',bans:'IP 封禁'};
+        return m[this.current] || '总览';
+      },
+      licenseLabel: function(){
+        var l = (this.session && this.session.license) || {};
+        if(l.enforce) return '授权校验已开启';
+        return '授权校验关闭';
+      },
+      subTitle: function(){
+        var s=this.settingsNav.find(function(x){return x.id===this.currentSub}.bind(this));
+        return s ? s.name : '设置';
+      },
+      subSubtitle: function(){
+        var m={quota:'下载、投稿、社区、公告、信誉的配额与限流', risk:'自动封禁、分面策略与自学习', lic:'授权激活与设备控制', env:'服务环境变量'};
+        return m[this.currentSub] || '运行参数';
+      },
+      filteredDevices: function(){
+        var q=this.devFilter.trim().toLowerCase();
+        if(!q) return this.devices;
+        return this.devices.filter(function(d){
+          return String(d.device||d.id||d.d||'').toLowerCase().indexOf(q)>=0 || String(d.ip||'').toLowerCase().indexOf(q)>=0;
+        });
+      },
+      dirtyCount: function(){ return Object.keys(this.touched).length; },
+      filteredEnv: function(){
+        var q=this.envFilter.trim().toLowerCase();
+        if(!q) return this.envFields;
+        return this.envFields.filter(function(f){ return f.key.toLowerCase().indexOf(q)>=0; });
+      },
+      envDirtyCount: function(){ return Object.keys(this.envTouched).length; },
+      visibleGroups: function(){
+        var MAP={ quota:['download','submit','community','announce','reputation'], risk:['risk','admin'], lic:['license'] };
+        var ids=MAP[this.currentSub] || [];
+        return this.settingsGroups.filter(function(g){ return ids.indexOf(g.id)>=0; });
+      }
+    },
+    methods: {
+      toast: function(m){
+        var self=this; self.toastMsg=m; self.toastVisible=true;
+        clearTimeout(self.toastTimer);
+        self.toastTimer=setTimeout(function(){ self.toastVisible=false; }, 2200);
+      },
+      api: function(path, opts){
+        var self=this;
+        return fetch('/api/admin/'+path, Object.assign({
+          credentials:'same-origin', headers:{'Content-Type':'application/json'}
+        }, opts||{})).then(function(r){
+          return r.json().catch(function(){return null;}).then(function(data){
+            if(r.status===401){ self.session=null; throw new Error('登录已过期，请重新登录'); }
+            if(!r.ok || (data && data.ok===false && data.error)) throw new Error((data&&(data.error||data.message))||('HTTP '+r.status));
+            return data||{};
+          });
+        });
+      },
+      login: function(){
+        var self=this; self.busy=true; self.loginError='';
+        fetch('/api/admin/login',{
+          method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({user:self.loginForm.user, pass:self.loginForm.pass})
+        }).then(function(r){ return r.json().catch(function(){return null;}).then(function(d){ return {r:r,d:d}; }); })
+          .then(function(x){
+            if(!x.r.ok) throw new Error((x.d&&(x.d.error||x.d.message))||('HTTP '+x.r.status));
+            return self.checkSession();
+          }).catch(function(e){ self.loginError=e.message||String(e); })
+          .finally(function(){ self.busy=false; });
+      },
+      logout: function(){
+        var self=this;
+        fetch('/api/admin/logout',{method:'POST',credentials:'same-origin'}).finally(function(){ self.session=null; self.loginError=''; });
+      },
+      checkSession: function(){
+        var self=this;
+        return fetch('/api/admin/session',{credentials:'same-origin'})
+          .then(function(r){ return r.ok ? r.json() : null; })
+          .then(function(d){
+            if(d && d.ok){ self.session=d; self.syncHash(); self.route(); return true; }
+            self.session=null; return false;
+          }).catch(function(){ self.session=null; return false; });
+      },
+      syncHash: function(){
+        var h=(location.hash||'').replace(/^#\/?/,'').split('/');
+        var valid=['overview','codes','devices','risk','bans','settings'];
+        if(h[0] && valid.indexOf(h[0])>=0) this.current=h[0];
+        if(h[0]==='settings' && h[1]){
+          var ok=this.settingsNav.some(function(s){return s.id===h[1]});
+          if(ok) this.currentSub=h[1];
+        }
+      },
+      go: function(id, sub){
+        this.current=id;
+        if(id==='settings'){ if(sub) this.currentSub=sub; location.hash='#/settings/'+this.currentSub; }
+        else location.hash='#/'+id;
+        this.route();
+      },
+      route: function(){
+        if(this.current==='overview') this.loadOverview();
+        else if(this.current==='codes') this.loadCodes();
+        else if(this.current==='devices') this.loadDevices();
+        else if(this.current==='risk') this.loadRisk();
+        else if(this.current==='bans') this.loadBans();
+        else if(this.current==='settings'){
+          if(this.currentSub==='env') this.loadEnv(); else this.loadSettings();
+        }
+      },
+      refreshCurrent: function(){ this.route(); },
+      fmtTime: function(ts){
+        if(!ts) return '—';
+        try { return new Date(ts).toLocaleString('zh-CN', {hour12:false}); } catch(e){ return String(ts); }
+      },
+      fmtAgo: function(ts){
+        if(!ts) return '—';
+        var s=Math.max(0,Math.floor((Date.now()-ts)/1000));
+        if(s<60) return s+' 秒前';
+        if(s<3600) return Math.floor(s/60)+' 分钟前';
+        if(s<86400) return Math.floor(s/3600)+' 小时前';
+        return Math.floor(s/86400)+' 天前';
+      },
+      truthy: function(v){ return v===true || v==='true' || v===1 || v==='1' || v==='on'; },
+      codeBadge: function(c){
+        if(c.r) return {cls:'bad', text:'已撤销'};
+        if(c.u) return {cls:'ok', text:'已激活'};
+        if((c.n||0)>0) return {cls:'info', text:'已使用'};
+        return {cls:'mute', text:'未使用'};
+      },
+      riskCls: function(r){
+        if(!r) return 'mute';
+        var lv=r.level||'low';
+        return lv==='high' ? 'bad' : (lv==='medium' ? 'warn' : 'info');
+      },
+      isBanned: function(d){
+        var until = Number(d && d.b) || 0;
+        return until > Date.now() || until < 0; // negative/overflow = permanent
+      },
+      fmtDetail: function(d){
+        if(d==null) return '';
+        if(typeof d==='string') return d;
+        var parts=[];
+        var self=this;
+        Object.keys(d).forEach(function(k){
+          var v=d[k];
+          if(v==null || v==='') return;
+          if(typeof v==='object'){ try{ v=JSON.stringify(v); }catch(e){ v=String(v); } }
+          parts.push(k+': '+v);
+        });
+        return parts.join(' · ');
+      },
+      groupIcon: function(id){ return ICON[GROUP_ICON[id] || 'quota']; },
+      fieldLabel: function(k){ return LABELS[k] || k; },
+      fieldHint: function(k){ return HINTS[k] || ''; },
+      fieldOptions: function(k){ return ENUM_FIELDS[k] || []; },
+      defaultOf: function(k){
+        if(DEFAULTS[k] !== undefined) return String(DEFAULTS[k]);
+        return '';
+      },
+      // 有效值：当前草稿 → 原值 → 内置默认；空字符串表示“未覆盖，用默认”。
+      effValue: function(f){
+        var k = f.key;
+        var v = this.draft[k];
+        if(v !== '' && v != null) return v;
+        var o = this.original[k];
+        if(o !== '' && o != null) return o;
+        return this.defaultOf(k);
+      },
+      placeholderOf: function(f){
+        var d = this.defaultOf(f.key);
+        if(d !== '') return d;
+        if(f.def !== '' && f.def != null) return String(f.def);
+        return f.min != null ? '最小 ' + f.min : '';
+      },
+      boolValue: function(f){ return this.truthy(this.effValue(f)); },
+      modeValue: function(f){
+        var v = this.effValue(f);
+        if(v === '' || v == null) return '1';
+        return String(Number(v) || 0);
+      },
+      enumValue: function(f){
+        var v = this.effValue(f);
+        if(v === '' || v == null) return this.fieldOptions(f.key)[0] || '';
+        return String(v);
+      },
+      fieldKind: function(f){
+        var k=f.key;
+        if(MODE_FIELDS[k]) return 'mode';
+        if(BOOL_FIELDS[k]) return 'bool';
+        if(ENUM_FIELDS[k]) return 'enum';
+        if(TEXT_FIELDS[k]) return 'text';
+        return 'num';
+      },
+
+      // ── 总览 ──
+      loadOverview: function(){
+        var self=this; self.ovLoading=true;
+        Promise.all([
+          self.api('devices').catch(function(){return {devices:[]};}),
+          self.api('online').catch(function(){return {online:[]};}),
+          self.api('codes').catch(function(){return {codes:[]};}),
+          fetch('/api/status',{credentials:'same-origin'}).then(function(r){return r.json();}).catch(function(){return null;}),
+          self.api('audit').catch(function(){return {audit:[]};})
+        ]).then(function(a){
+          var dev=a[0].devices||[], online=a[1].online||[], codes=a[2].codes||[], st=a[3]||{}, audit=a[4].audit||[];
+          var feat=st.features||[], bad=feat.filter(function(f){return !f.ok;});
+          var now=Date.now();
+          self.ov={
+            codesTotal:codes.length,
+            codesUsed:codes.filter(function(c){return !!c.u || (c.n||0)>0;}).length,
+            codesRevoked:codes.filter(function(c){return !!c.r;}).length,
+            devicesTotal:dev.length,
+            devicesActive:dev.filter(function(d){return now-(d.at||d.ts||0)<7*86400000;}).length,
+            devicesBanned:dev.filter(function(d){return !!(d.b && d.b > now);}).length,
+            online:online.length,
+            features:feat, badFeatures:bad.length, healthy:!!st.ok,
+            runtime:st.runtime||'—'
+          };
+          self.auditItems=audit.slice(0,8);
+          self.ovLoading=false;
+        }).catch(function(){ self.ovLoading=false; });
+      },
+
+      // ── 激活码 ──
+      loadCodes: function(){
+        var self=this; self.codeLoading=true;
+        self.api('codes').then(function(d){ self.codes=d.codes||[]; })
+          .catch(function(e){ self.toast(e.message); })
+          .finally(function(){ self.codeLoading=false; });
+      },
+      createCodes: function(){
+        var self=this; if(!self.codeForm.count) return;
+        self.busy=true;
+        self.api('codes',{method:'POST',body:JSON.stringify({count:self.codeForm.count, note:self.codeForm.note})})
+          .then(function(d){ self.toast('已签发 '+(d.codes||[]).length+' 个激活码'); self.codeForm.note=''; self.loadCodes(); })
+          .catch(function(e){ self.toast(e.message); })
+          .finally(function(){ self.busy=false; });
+      },
+      revokeCode: function(serial){
+        var self=this;
+        if(!confirm('确认撤销激活码 #'+serial+'？撤销后不可恢复。')) return;
+        self.api('code-revoke',{method:'POST',body:JSON.stringify({serial:serial, revoke:true})})
+          .then(function(){ self.toast('已撤销'); self.loadCodes(); })
+          .catch(function(e){ self.toast(e.message); });
+      },
+
+      // ── 设备 ──
+      loadDevices: function(){
+        var self=this; self.devLoading=true;
+        Promise.all([
+          self.api('devices').catch(function(){return {devices:[]};}),
+          self.api('online').catch(function(){return {online:[]};})
+        ]).then(function(a){
+          var map={}; (a[1].online||[]).forEach(function(o){ map[o.device||o.id]=true; });
+          self.devices=(a[0].devices||[]).map(function(d){ d.online=!!map[d.device||d.id]; return d; });
+          self.online=a[1].online||[];
+        }).finally(function(){ self.devLoading=false; });
+      },
+      banDevice: function(dev){
+        var self=this;
+        self.api('ban',{method:'POST',body:JSON.stringify({device:dev, hours:24, reason:'admin'})})
+          .then(function(){ self.toast('已封禁'); self.loadDevices(); }).catch(function(e){ self.toast(e.message); });
+      },
+      unbanDevice: function(dev){
+        var self=this;
+        self.api('unban',{method:'POST',body:JSON.stringify({device:dev})})
+          .then(function(){ self.toast('已解封'); self.loadDevices(); }).catch(function(e){ self.toast(e.message); });
+      },
+
+      // ── 风控 / 封禁 ──
+      loadRisk: function(){
+        var self=this; self.riskLoading=true;
+        self.api('risk').then(function(d){
+          self.riskItems=d.items||[]; self.riskCounts=d.counts||{};
+        }).catch(function(e){ self.toast(e.message); })
+          .finally(function(){ self.riskLoading=false; });
+      },
+      loadBans: function(){
+        var self=this; self.ipBansLoading=true;
+        self.api('ip-bans').then(function(d){
+          self.ipBans=d.rows||[]; self.ipBansActive=d.active||0;
+        }).catch(function(e){ self.toast(e.message); })
+          .finally(function(){ self.ipBansLoading=false; });
+      },
+      unbanIp: function(ip){
+        var self=this;
+        self.api('ip-unban',{method:'POST',body:JSON.stringify({ip:ip})})
+          .then(function(){ self.toast('已解封 '+ip); self.loadBans(); }).catch(function(e){ self.toast(e.message); });
+      },
+
+      // ── 设置 ──
+      loadSettings: function(){
+        var self=this; self.setLoading=true;
+        self.api('settings').then(function(d){
+          self.settingsGroups=d.groups||[];
+          var draft={};
+          (d.groups||[]).forEach(function(g){ (g.fields||[]).forEach(function(f){ draft[f.key]=f.value; }); });
+          self.draft=draft; self.original=deepCopy(draft); self.touched={};
+          self.setMeta={updatedAt:d.updatedAt||0, updatedBy:d.updatedBy||'', overrides:d.overrides||0};
+        }).catch(function(e){ self.toast(e.message); })
+          .finally(function(){ self.setLoading=false; });
+      },
+      touch: function(key){ this.$set ? this.$set(this.touched, key, true) : (this.touched[key]=true); },
+      setField: function(key, v){
+        this.$set ? this.$set(this.draft, key, v) : (this.draft[key]=v);
+        this.touch(key);
+      },
+      toggleField: function(f){
+        var on = !this.boolValue(f);
+        this.setField(f.key, on ? 'true' : 'false');
+      },
+      // 该字段在 UI 上的“生效值”（用于与原始值比较）
+      plainValue: function(f){
+        var kind = this.fieldKind(f);
+        if(kind === 'bool') return this.truthy(this.effValue(f)) ? 'true' : 'false';
+        if(kind === 'mode') return String(Number(this.effValue(f) || 1));
+        return String(this.effValue(f));
+      },
+      saveSettings: function(){
+        var self=this;
+        var patch={};
+        var count=0;
+        self.settingsGroups.forEach(function(g){
+          (g.fields||[]).forEach(function(f){
+            var k=f.key;
+            if(!self.touched[k]) return;
+            var orig = self.original[k];
+            var kind = self.fieldKind(f);
+            var origEff = (orig === '' || orig == null) ? self.defaultOf(k) : orig;
+            if(kind==='bool') origEff = self.truthy(origEff) ? 'true' : 'false';
+            else if(kind==='mode') origEff = String(Number(origEff || 1));
+            else origEff = String(origEff);
+            if(self.plainValue(f) === origEff){ return; } // 与原值一致，不提交
+            var v=self.draft[k];
+            if(kind==='bool') patch[k] = self.truthy(self.effValue(f));
+            else if(kind==='num'){ var n=Number(v); if(isFinite(n)) patch[k]=n; }
+            else if(kind==='mode') patch[k]=Number(v);
+            else patch[k]=v;
+            count++;
+          });
+        });
+        if(!count){ self.toast('没有实际改动'); return; }
+        self.busy=true;
+        self.api('settings',{method:'POST',body:JSON.stringify({patch:patch})})
+          .then(function(d){ self.toast('已保存 '+(d.changed||count)+' 项改动'); self.loadSettings(); })
+          .catch(function(e){ self.toast(e.message); })
+          .finally(function(){ self.busy=false; });
+      },
+
+      // ── 环境变量 ──
+      loadEnv: function(){
+        var self=this; self.envLoading=true;
+        self.api('env').then(function(d){
+          self.envFields=d.fields||[];
+          var draft={}; (d.fields||[]).forEach(function(f){ draft[f.key]=''; });
+          self.envDraft=draft; self.envTouched={};
+          self.envNote=d.note||''; self.envPath=d.path||'';
+        }).catch(function(e){ self.toast(e.message); })
+          .finally(function(){ self.envLoading=false; });
+      },
+      envChanged: function(k){ return !!this.envTouched[k]; },
+      touchEnv: function(k){
+        if(this.envDraft[k] !== '') this.$set ? this.$set(this.envTouched, k, true) : (this.envTouched[k]=true);
+        else if(this.envTouched[k]) { this.$delete ? this.$delete(this.envTouched, k) : delete this.envTouched[k]; }
+      },
+      saveEnv: function(){
+        var self=this;
+        var patch={};
+        Object.keys(self.envTouched).forEach(function(k){ if(self.envDraft[k]!=='') patch[k]=self.envDraft[k]; });
+        if(!Object.keys(patch).length){ self.toast('没有需要保存的改动'); return; }
+        if(!confirm('确认写入 '+Object.keys(patch).length+' 个环境变量并重启服务？')) return;
+        self.busy=true;
+        self.api('env',{method:'POST',body:JSON.stringify({patch:patch})})
+          .then(function(d){ self.toast('已写入 '+(d.changed||[]).length+' 项，服务将自动重启'); self.loadEnv(); })
+          .catch(function(e){ self.toast(e.message); })
+          .finally(function(){ self.busy=false; });
+      }
+    },
+    mounted: function(){
+      var self=this;
+      window.addEventListener('hashchange', function(){ self.syncHash(); self.route(); });
+      self.checkSession();
+    }
+  }).mount('#app');
+})();
+</script>
+</body>
+</html>

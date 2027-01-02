@@ -1,0 +1,35 @@
+[Unit]
+Description=ClassSoftwareHub visit statistics (Go rewrite)
+Documentation=file:///opt/csh-backend-go/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=cshstats
+Group=cshstats
+WorkingDirectory=/opt/csh-backend-go
+EnvironmentFile=-/etc/csh-backend/stats.env
+Environment=HOST=127.0.0.1
+Environment=PORT=8788
+Environment=DATA_DIR=/var/lib/csh-backend/stats
+StateDirectory=csh-backend/stats
+StateDirectoryMode=0750
+ExecStart=/opt/csh-backend-go/bin/csh-stats
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/csh-backend/stats
+MemoryMax=192M
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

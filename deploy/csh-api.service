@@ -1,0 +1,37 @@
+[Unit]
+Description=ClassSoftwareHub API (Go + SQLite)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=cshapi
+Group=cshapi
+WorkingDirectory=/opt/csh-backend-go
+EnvironmentFile=-/etc/csh-backend/csh-api.env
+Environment=HOST=127.0.0.1
+Environment=PORT=8787
+Environment=CSH_ENV_FILE=/etc/csh-backend/csh-api.env
+Environment=CSH_STATE_DIR=/var/lib/csh-backend/csh-api/state
+Environment=CSH_KV_BACKEND=sqlite
+Environment=CSH_SQLITE_PATH=/var/lib/csh-backend/csh-api/state.db
+StateDirectory=csh-backend/csh-api
+StateDirectoryMode=0750
+ExecStart=/opt/csh-backend-go/bin/csh-api
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/csh-backend/csh-api /var/lib/csh-backend/env-queue
+MemoryMax=320M
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

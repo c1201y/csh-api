@@ -1,0 +1,70 @@
+#!/bin/bash
+# 由 csh-env-apply.path 触发：把队列里的 patch 应用到 env 文件并重启 csh-api。
+# 只有 root 能跑；cshapi 只能往队列目录里丢文件。
+set -u
+Q=/var/lib/csh-backend/env-queue
+ENV=/etc/csh-backend/csh-api.env
+[ -d "$Q" ] || exit 0
+
+shopt -s nullglob
+for f in "$Q"/*.json; do
+  [ -f "$f" ] || continue
+  /usr/bin/python3 - "$f" "$ENV" <<'PY'
+import json, sys, os, time, re
+qf, envf = sys.argv[1], sys.argv[2]
+try:
+    data = json.load(open(qf, encoding='utf-8'))
+    patch = data.get('patch') or {}
+    restart = bool(data.get('restart'))
+except Exception:
+    os.remove(qf); sys.exit(0)
+if not patch:
+    os.remove(qf)
+    # restart-only request (e.g. /api/admin/restart) -> exit 10 to trigger restart
+    sys.exit(10 if restart else 0)
+
+# Keep the original group owner (csh-env) so the service can still read the file.
+try:
+    gid = os.stat(envf).st_gid
+except Exception:
+    gid = 0
+
+lines = open(envf, 'r', encoding='utf-8').read().split('\n')
+seen = set(); changed = []
+for i, line in enumerate(lines):
+    m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)\s*=', line.strip())
+    if not m: continue
+    k = m.group(1)
+    if k not in patch: continue
+    seen.add(k)
+    v = str(patch[k] if patch[k] is not None else '')
+    if '\n' in v or '\r' in v: continue
+    new = f'{k}={v}'
+    if line.strip() != new:
+        lines[i] = new; changed.append(k)
+for k, v in patch.items():
+    if k in seen: continue
+    v = str(v if v is not None else '')
+    if '\n' in v or '\r' in v: continue
+    lines.append(f'{k}={v}'); changed.append(k)
+
+if changed:
+    open(envf + f'.bak-{int(time.time())}', 'w', encoding='utf-8').write('\n'.join(open(envf, encoding='utf-8').read().split('\n')))
+    tmp = envf + f'.tmp-{os.getpid()}'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write('\n'.join(lines))
+    os.chmod(tmp, 0o640)
+    os.chown(tmp, 0, gid)  # root:csh-env, keep readable by the cshapi service
+    os.replace(tmp, envf)
+    open(qf + '.done', 'w').write(','.join(changed))
+    sys.exit(10 if changed else 0)
+os.remove(qf)
+PY
+  rc=$?
+  if [ $rc -eq 10 ]; then
+    /bin/systemctl restart csh-api
+    rm -f "$f" "$f.done"
+  else
+    rm -f "$f"
+  fi
+done
