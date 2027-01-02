@@ -48,6 +48,7 @@ type statusHitBucket struct {
 type statusGood struct {
 	data map[string]any
 	at   int64
+	code int
 }
 
 type statusProbeState struct {
@@ -666,22 +667,50 @@ func (a *App) handleAdminRuntime(c *RequestContext) {
 	admJson(c.W, http.StatusOK, out, nil)
 }
 
+func statusCacheClone(last *statusGood, started int64, extra string, extraVal any) map[string]any {
+	out := make(map[string]any, len(last.data)+3)
+	for k, v := range last.data {
+		out[k] = v
+	}
+	out[extra] = extraVal
+	out["ms"] = time.Now().UnixMilli() - started
+	return out
+}
+
 func (a *App) handleStatus(c *RequestContext) {
 	started := time.Now().UnixMilli()
+	cacheMS := int64(a.Cfg.Int("STATUS_CACHE_MS", 5000))
+	if cacheMS < 0 {
+		cacheMS = 0
+	}
+	if cacheMS > 60000 {
+		cacheMS = 60000
+	}
+
+	// 0. Full-response cache: a cache hit skips heartbeat writes, KV/OSS/GitHub
+	// probes, 90-day history/activity scans, relay probe and health recording.
+	statusMu.Lock()
+	last := statusLastGood
+	statusMu.Unlock()
+	if cacheMS > 0 && last != nil && started-last.at < cacheMS {
+		out := statusCacheClone(last, started, "cached", true)
+		code := last.code
+		if code == 0 {
+			code = http.StatusOK
+		}
+		a.jsonResponse(c, code, out)
+		return
+	}
 
 	// 1. Throttle with last-good replay.
 	if !statusHitOK(c) {
-		statusMu.Lock()
-		last := statusLastGood
-		statusMu.Unlock()
 		if last != nil {
-			out := make(map[string]any, len(last.data)+2)
-			for k, v := range last.data {
-				out[k] = v
+			out := statusCacheClone(last, started, "throttled", true)
+			code := last.code
+			if code == 0 {
+				code = http.StatusOK
 			}
-			out["throttled"] = true
-			out["ms"] = time.Now().UnixMilli() - started
-			a.jsonResponse(c, http.StatusOK, out)
+			a.jsonResponse(c, code, out)
 			return
 		}
 	}
@@ -832,11 +861,6 @@ func (a *App) handleStatus(c *RequestContext) {
 	}()
 	go a.healthPrune()
 
-	// 11. Remember last good snapshot.
-	statusMu.Lock()
-	statusLastGood = &statusGood{data: out, at: time.Now().UnixMilli()}
-	statusMu.Unlock()
-
 	// 12. History & activity.
 	out["history"] = safeHistory(func() map[string]any { return a.healthHistory(90) })
 	out["historyDays"] = 90
@@ -875,6 +899,10 @@ func (a *App) handleStatus(c *RequestContext) {
 	if out["ok"] != true {
 		code = http.StatusServiceUnavailable
 	}
+	// Publish the complete immutable snapshot only after all fields are filled.
+	statusMu.Lock()
+	statusLastGood = &statusGood{data: out, at: time.Now().UnixMilli(), code: code}
+	statusMu.Unlock()
 	a.jsonResponse(c, code, out)
 }
 
