@@ -1,3 +1,5 @@
+> **当前形态（2027-01）**：生产运行在自建 ECS 上，Node canon 为主链（127.0.0.1:8786）、Go 为备链（127.0.0.1:8787，`CSH_KV_BACKEND=sqlite`）；接口与运维口径见 `docs/后端使用文档.md`。下方为 Go 重写初期说明，保留作背景。
+
 # ClassSoftwareHub Backend — Go Rewrite
 
 This is a modular Go rewrite of the original Node.js backend located at

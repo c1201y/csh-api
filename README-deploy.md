@@ -1,3 +1,5 @@
+> **历史文档（已归档）**：当前生产已迁移为自建 ECS（Node canon 主链 + Go 备链，分支 `ECS`）。运行、接口与部署口径以 `docs/后端使用文档.md` 与网站仓库的 `docs/后端维护文档.md` 为准；本文仅保留 EdgeOne Pages 时期的部署记录。
+
 # ClassSoftwareHub 后端 · 腾讯云 EdgeOne Pages 部署说明
 
 ## 项目结构
