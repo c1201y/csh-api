@@ -150,11 +150,11 @@ func riskAdmSameOrigin(c *RequestContext) bool {
 type admAuthMode int
 
 const (
-	admModeSessionOrService admAuthMode = iota // S
-	admModeSessionOnly                         // SOnly
-	admModeServiceOnly                         // Svc
-	admModeSessionOrServiceOrigin              // S+Origin (mutating with session requires same-origin)
-	admModeNone                                // no auth
+	admModeSessionOrService       admAuthMode = iota // S
+	admModeSessionOnly                               // SOnly
+	admModeServiceOnly                               // Svc
+	admModeSessionOrServiceOrigin                    // S+Origin (mutating with session requires same-origin)
+	admModeNone                                      // no auth
 )
 
 // riskAdmAuthorize returns (sessionOK, serviceOK, done). When done is true it
@@ -248,7 +248,7 @@ func riskAdmLicenseSnapshot(a *App, S map[string]any) map[string]any {
 	return map[string]any{
 		"enforce": enforce, "enforceAt": atOut, "legacyUntil": legacyOut,
 		"days": days, "officialDays": official,
-		"buildSecret": a.Cfg.Get("CSH_BUILD_SECRET", "") != "",
+		"buildSecret":   a.Cfg.Get("CSH_BUILD_SECRET", "") != "",
 		"licenseSecret": a.Cfg.Get("CSH_LICENSE_SECRET", "") != "",
 	}
 }
@@ -271,7 +271,7 @@ func (a *App) handleAdminLogin(c *RequestContext) {
 	}
 	if !riskAdmReady(a) {
 		admJson(c.W, http.StatusServiceUnavailable, map[string]any{
-			"error": "后台未配置",
+			"error":  "后台未配置",
 			"detail": "需在环境变量里设置 CSH_ADMIN_PASS（或 CSH_ADMIN_PASS_SHA256）与 CSH_LICENSE_SECRET。",
 		}, nil)
 		return
@@ -838,7 +838,7 @@ func (a *App) handleAdminIpBan(c *RequestContext) {
 		return
 	}
 	ip := strings.TrimSpace(riskStr(body["ip"]))
-	if !riskValidIp(ip) && !(strings.Contains(ip, ":") && len(ip) >= 3 && len(ip) <= 64 && regexp.MustCompile(`^[0-9a-fA-F:.]+$`).MatchString(ip)) {
+	if !riskValidIp(ip) && !(strings.Contains(ip, ":") && len(ip) >= 3 && len(ip) <= 64 && adminIPv6LiteralRe.MatchString(ip)) {
 		admJson(c.W, http.StatusBadRequest, errBody("IP 格式不正确"), nil)
 		return
 	}
@@ -1309,7 +1309,7 @@ func (a *App) handleAdminHoneypotIntake(c *RequestContext) {
 	}, nil)
 }
 
-func riskHpfbMetaKey() string { return "lic:risk:hpfb:meta" }
+func riskHpfbMetaKey() string  { return "lic:risk:hpfb:meta" }
 func riskHpfbKey(i int) string { return "lic:risk:hpfb:" + strconv.Itoa(i) }
 
 func (a *App) handleAdminHoneypotFeedback(c *RequestContext) {
@@ -1344,7 +1344,9 @@ func (a *App) handleAdminHoneypotFeedback(c *RequestContext) {
 				})
 			}
 		}
-		sort.Slice(recent, func(i, j int) bool { return riskNum(riskMap(recent[i])["ts"], 0) > riskNum(riskMap(recent[j])["ts"], 0) })
+		sort.Slice(recent, func(i, j int) bool {
+			return riskNum(riskMap(recent[i])["ts"], 0) > riskNum(riskMap(recent[j])["ts"], 0)
+		})
 		if len(recent) > 20 {
 			recent = recent[:20]
 		}
@@ -1484,7 +1486,9 @@ func (a *App) handleAdminReputation(c *RequestContext) {
 		}
 		rows = append(rows, row)
 	}
-	sort.SliceStable(rows, func(i, j int) bool { return riskNum(riskMap(rows[i])["score"], 0) > riskNum(riskMap(rows[j])["score"], 0) })
+	sort.SliceStable(rows, func(i, j int) bool {
+		return riskNum(riskMap(rows[i])["score"], 0) > riskNum(riskMap(rows[j])["score"], 0)
+	})
 	if len(rows) > limit {
 		rows = rows[:limit]
 	}
@@ -2064,7 +2068,7 @@ func riskFeedbackMetaOf(a *App) map[string]any {
 		meta = map[string]any{}
 	}
 	return map[string]any{
-		"w": max(0, min(5, riskInt(meta["w"], 0))),
+		"w":     max(0, min(5, riskInt(meta["w"], 0))),
 		"total": max(0, riskInt(meta["total"], 0)),
 		"pos":   max(0, riskInt(meta["pos"], 0)),
 		"neg":   max(0, riskInt(meta["neg"], 0)),
@@ -2146,7 +2150,7 @@ func (a *App) handleAdminRiskFeedback(c *RequestContext) {
 			"ok": true, "stored": len(all), "total": totalNewest,
 			"pos": activePos, "neg": len(newest) - activePos,
 			"lifetime": map[string]any{"total": meta["total"], "pos": meta["pos"], "neg": meta["neg"]},
-			"train": train, "items": newest,
+			"train":    train, "items": newest,
 		}, nil)
 		return
 	}
@@ -2247,8 +2251,18 @@ func (a *App) handleAdminRiskFeedback(c *RequestContext) {
 		riskKvSave(a.KV, "lic:risk:fb:c:"+strconv.Itoa(idx), map[string]any{"at": now, "items": items})
 		riskKvSave(a.KV, "lic:risk:fb:meta", map[string]any{
 			"w": idx, "total": riskInt(meta["total"], 0) + 1,
-			"pos": riskInt(meta["pos"], 0) + func() int { if label != 0 { return 1 }; return 0 }(),
-			"neg": riskInt(meta["neg"], 0) + func() int { if label == 0 { return 1 }; return 0 }(),
+			"pos": riskInt(meta["pos"], 0) + func() int {
+				if label != 0 {
+					return 1
+				}
+				return 0
+			}(),
+			"neg": riskInt(meta["neg"], 0) + func() int {
+				if label == 0 {
+					return 1
+				}
+				return 0
+			}(),
 			"at": now,
 		})
 	}
@@ -2426,7 +2440,7 @@ func (a *App) handleAdminShout(c *RequestContext) {
 	}
 	if unreachable > 0 && len(pairs) == 0 {
 		admJson(c.W, http.StatusConflict, map[string]any{
-			"error": fmt.Sprintf("选中的 %d 台设备没有开启教室喊话，收不到喊话。请在这些机器上打开「教室喊话」并填写配对码。", unreachable),
+			"error":  fmt.Sprintf("选中的 %d 台设备没有开启教室喊话，收不到喊话。请在这些机器上打开「教室喊话」并填写配对码。", unreachable),
 			"online": len(onlineDevices), "unreachable": unreachable,
 		}, nil)
 		return
@@ -2464,6 +2478,8 @@ func (a *App) handleAdminServer(c *RequestContext) {
 // ---------------------------------------------------------------------------
 
 var envSecretRe = regexp.MustCompile(`(^|_)(SECRET|PASSWORD)($|_)|GITHUB_TOKEN$|API_TOKEN$|PURGE_TOKEN$`)
+var adminIPv6LiteralRe = regexp.MustCompile(`^[0-9a-fA-F:.]+$`)
+var adminEnvKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 var envSecretExtra = map[string]bool{
 	"GITHUB_TOKEN": true, "CSH_ADMIN_PASS_SHA256": true, "EMBED_SECRET": true,
@@ -2609,9 +2625,8 @@ func (a *App) handleAdminEnvSave(c *RequestContext) {
 	values := riskParseEnvFile(riskEnvFilePath())
 	changed := []string{}
 	queueDir := "/var/lib/csh-backend/env-queue"
-	keyRe := regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	for k, v := range patch {
-		if !keyRe.MatchString(k) {
+		if !adminEnvKeyRe.MatchString(k) {
 			admJson(c.W, http.StatusBadRequest, errBody("键名不合法："+k), nil)
 			return
 		}
@@ -2715,213 +2730,213 @@ var riskSettingKeySet = func() map[string]bool {
 
 type settingMetaDef struct {
 	label, typ, unit, hint string
-	min, max any
-	options []string
+	min, max               any
+	options                []string
 }
 
 var settingMeta = map[string]settingMetaDef{
-	"dlDailyLimit": {"每设备每日下载次数", "num", "次", "同一台设备 24 小时内最多取几次下载票据，0 表示不限。", 0, 10000, nil},
-	"dlIpDailyCap": {"每来源 IP 每日下载兜底", "num", "次", "设备码可以换，IP 不好换：这里再记一本按 IP 的总账。0 表示按「每设备额度 ×8」自动推算。", 0, 100000, nil},
-	"dlTicketMinutes": {"下载票据有效期", "num", "分钟", "票据与直链同一时间过期。调长会让被转发链接的风险窗口变大。", 5, 240, nil},
-	"dlMode": {"下载通道", "enum", "", "auto 优先直连 OSS；relay 强制走中继；direct 只签直链。", nil, nil, []string{"auto", "relay", "direct"}},
-	"signPerIpPerDay": {"每来源每日上传签名", "num", "次", "上传前取直传签名的次数上限，按来源 IP 计。", 1, 1000, nil},
-	"signGlobalPerDay": {"全局每日上传签名", "num", "次", "所有来源合计的每日上传签名上限。", 1, 100000, nil},
-	"signGlobalGbPerDay": {"全局每日上送流量", "num", "GB", "每日上传总量上限，防止被当成免费网盘。", 1, 2000, nil},
-	"submitMaxPerDay": {"每设备每日投稿", "num", "次", "同一台设备 24 小时内最多提交几次，0 表示不限。", 0, 200, nil},
-	"submitMaxPending": {"每设备待审上限", "num", "条", "同设备同时挂起多少条待审投稿后拒绝新提交，0 表示不限。", 0, 100, nil},
-	"submitRequireSource": {"强制要求安装包或仓库", "bool", "", "打开时只填外链的投稿会被拒绝。", nil, nil, nil},
-	"echoMaxPerDay": {"回声洞每日条数", "num", "条", "每来源每天最多投几张字条，0 表示不限。", 0, 200, nil},
-	"echoMaxLen": {"回声洞字数上限", "num", "字", "单张字条允许的最大字数。", 20, 2000, nil},
-	"feedbackMaxPerDay": {"反馈每日条数", "num", "条", "每来源每天最多提交几条反馈，0 表示不限。", 0, 200, nil},
-	"annTextMax": {"喊话字数上限", "num", "字", "客户端与后台共用这个上限。", 10, 500, nil},
-	"annTtlSec": {"喊话保留时长", "num", "秒", "一条喊话在存储里保留多久；超过仍未被取走就丢弃。", 10, 3600, nil},
-	"annRateSec": {"喊话最小间隔", "num", "秒", "同一配对码两次发送之间的冷却时间，0 表示不限（后台发送不受此限）。", 0, 3600, nil},
-	"annPairDeviceMax": {"单配对码在线设备上限", "num", "台", "一个配对码最多登记多少台设备，超过后新设备返回「已满」。", 1, 1024, nil},
-	"annNewPairPerIpDay": {"每来源每日新建配对码", "num", "个", "配对码只有 6 位，这个配额挡住用随机码刷出大量注册表。", 1, 10000, nil},
-	"repDlTicketMin": {"下载票据 · 每分钟", "num", "次", "同一设备每分钟能取几次下载票据；7 个接口按设备码分别计数。", 1, 100000, nil},
-	"repDlTicketDay": {"下载票据 · 每日", "num", "次", "", 1, 1000000, nil},
-	"repOssSignMin": {"上传签名 · 每分钟", "num", "次", "", 1, 100000, nil},
-	"repOssSignDay": {"上传签名 · 每日", "num", "次", "", 1, 1000000, nil},
-	"repMirrorSignMin": {"加速签名 · 每分钟", "num", "次", "", 1, 100000, nil},
-	"repMirrorSignDay": {"加速签名 · 每日", "num", "次", "", 1, 1000000, nil},
-	"repSubmitMin": {"投稿 · 每分钟", "num", "次", "", 1, 10000, nil},
-	"repSubmitDay": {"投稿 · 每日", "num", "次", "", 1, 10000, nil},
-	"repEchoMin": {"回声洞 · 每分钟", "num", "次", "", 1, 10000, nil},
-	"repEchoDay": {"回声洞 · 每日", "num", "次", "", 1, 10000, nil},
-	"repFeedbackMin": {"反馈 · 每分钟", "num", "次", "", 1, 10000, nil},
-	"repFeedbackDay": {"反馈 · 每日", "num", "次", "", 1, 10000, nil},
-	"repActivateMin": {"激活尝试 · 每分钟", "num", "次", "", 1, 10000, nil},
-	"repActivateDay": {"激活尝试 · 每日", "num", "次", "", 1, 10000, nil},
-	"riskMlOn": {"模型推理", "bool", "", "关闭后只用规则信号；模型管理、解释与本地巡检仍可用。", nil, nil, nil},
-	"riskAutoBan": {"模型自动封禁", "bool", "", "高置信请求在本次响应直接 429，并临时封禁来源 IP。", nil, nil, nil},
-	"riskMlAct": {"自动封禁最低模型分", "num", "", "还需叠加至少一条强规则信号；调低会增加误封。", 0.5, 0.999, nil},
-	"riskBanBaseMin": {"首次封禁时长", "num", "分钟", "7 天内再犯按 3 倍递进，最长不超过下面的上限。", 1, 1440, nil},
-	"riskBanMaxMin": {"封禁时长上限", "num", "分钟", "递进封禁的封顶值；手动封禁不受此限制。", 1, 1440, nil},
-	"riskAllowIps": {"封禁白名单", "ips", "", "精确 IP 或 IPv4 CIDR，逗号分隔。白名单最高优先，手动封禁也会被拒绝。", nil, nil, nil},
-	"riskSshBan": {"SSH 失败联动封禁", "bool", "", "观测台上报的 SSH 失败量达标时，封禁该 IP 的 API 访问。", nil, nil, nil},
-	"riskSshHits": {"SSH 失败次数阈值", "num", "次", "统计窗口内累计失败次数达到该值即封禁。", 2, 500, nil},
-	"riskSshInvalidHits": {"SSH 无效用户名阈值", "num", "次", "使用不存在的用户名尝试登录时，达到该次数即加速封禁，通常应低于总失败阈值。", 1, 100, nil},
-	"riskSshBanMin": {"SSH 联动封禁时长", "num", "分钟", "SSH 攻击 IP 的 API 封禁时长。", 1, 1440, nil},
-	"riskSshWindowMin": {"SSH 统计窗口", "num", "分钟", "只统计最近这段时间内的 SSH 失败。", 1, 1440, nil},
-	"riskBanMinHits": {"重复命中封禁阈值", "num", "次", "滑动窗口内同一 IP 高置信命中达到该次数才自动封禁；调高更保守。", 1, 20, nil},
-	"riskBanMinPaths": {"重复命中路径数", "num", "条", "与上面的次数同时满足才会触发重复命中封禁，避免单接口抖动误封。", 2, 10, nil},
-	"riskTrustHours": {"误报解封信任时长", "num", "小时", "手动解封并标记误报后，该 IP 在此期间不会被自动封禁；0 表示关闭。", 0, 168, nil},
-	"riskActionLine": {"动作线（置信度）", "num", "", "累计置信度达到该分数且有多条独立证据时才执行封禁；低于此线只标记。", 1, 100, nil},
-	"riskThrottleLine": {"限流建议线", "num", "", "达到该分数在观测台标记为“建议限流”，但不自动阻断。", 1, 100, nil},
-	"riskMinEvidence": {"动作最少证据类数", "num", "类", "动作线之上仍需至少这么多类独立信号（或跨多路径累积），单一指标不会判死刑。", 1, 6, nil},
-	"riskOssBan": {"OSS 面联动封禁", "bool", "", "OSS 鉴权失败/越权列举达到阈值时封禁来源 IP；纯下载量不会触发。", nil, nil, nil},
-	"riskOssHits": {"OSS 失败次数阈值", "num", "次", "OSS 401/403、越权列举或删除在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskDlBan": {"下载面联动封禁", "bool", "", "签名失败、路径探测、盗链达到阈值时封禁；多线程分段下载不计入。", nil, nil, nil},
-	"riskDlHits": {"下载面失败次数阈值", "num", "次", "下载面签名失败、探测或盗链在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskMirrorBan": {"镜像面联动封禁", "bool", "", "镜像路径穿越/仓库探测达到阈值时封禁来源 IP。", nil, nil, nil},
-	"riskMirrorHits": {"镜像面失败次数阈值", "num", "次", "镜像面探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskSiteBan": {"全站代理联动封禁", "bool", "", "全站代理的扫描器探测、敏感路径与 444 断连达到阈值时封禁。", nil, nil, nil},
-	"riskSiteHits": {"全站代理失败次数阈值", "num", "次", "全站代理扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskSiteCriticalHits": {"凭据文件快速封禁阈值", "num", "个路径", "同一 IP 请求不同凭据/密钥文件（.aws、.git、.env、.npmrc 等）达到该数量即快速封禁。", 1, 20, nil},
-	"riskDeviceLink": {"封禁联动设备码", "bool", "", "已登记设备随 IP 一起被封禁；只在事件带设备码且该设备已登记时生效。", nil, nil, nil},
-	"riskLearnOn": {"自学习", "bool", "", "用人工标注与高置信自动样本做增量更新，带锚点守卫与版本回滚。", nil, nil, nil},
-	"riskLearnMin": {"自动学习最少新增标注", "num", "条", "新增标注达到该数量后，下次巡检触发一次自动学习；手动学习不受限制。", 5, 500, nil},
-	"riskWebBan": {"主站 web 联动封禁", "bool", "", "主站静态页与接口的扫描器探测、敏感路径等达到阈值时封禁来源 IP。", nil, nil, nil},
-	"riskWebHits": {"主站 web 失败次数阈值", "num", "次", "主站扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskWebBanMin": {"主站 web 封禁时长", "num", "分钟", "主站面自动封禁的基础时长。", 1, 1440, nil},
-	"riskWwwBan": {"官网 www 联动封禁", "bool", "", "官网 www 的扫描器探测、敏感路径等达到阈值时封禁来源 IP。", nil, nil, nil},
-	"riskWwwHits": {"官网 www 失败次数阈值", "num", "次", "官网 www 扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskWwwBanMin": {"官网 www 封禁时长", "num", "分钟", "官网 www 自动封禁的基础时长。", 1, 1440, nil},
-	"riskGeneralBan": {"通用端口联动封禁", "bool", "", "RDP 3389 / 8443、AstrBot 6186、FRP 7000 等其余对外开放服务的异常探测达到阈值时封禁。", nil, nil, nil},
-	"riskGeneralHits": {"通用端口失败次数阈值", "num", "次", "通用端口异常探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskGeneralBanMin": {"通用端口封禁时长", "num", "分钟", "通用端口自动封禁的基础时长。", 1, 1440, nil},
-	"riskNetCcBan": {"CC 连坐封禁", "bool", "", "同网段多个来源动态证据达标时封禁该 CIDR。", nil, nil, nil},
-	"riskNetCcMinIps": {"CC 连坐最少来源 IP", "num", "个", "窗口内同网段至少这么多来源才触发 CC 连坐。", 2, 10, nil},
-	"riskNetCcMinHits": {"CC 连坐最少动态证据", "num", "次", "窗口内同网段累计动态证据达到该次数才触发 CC 连坐。", 3, 200, nil},
-	"riskNetCcWindowMin": {"CC 连坐统计窗口", "num", "分钟", "只统计最近这段时间内的动态证据。", 1, 60, nil},
-	"riskNetCcBanMin": {"CC 连坐封禁时长", "num", "分钟", "CC 连坐封禁网段的基础时长。", 30, 1440, nil},
-	"riskSshMode": {"SSH 登录接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
-	"riskOssMode": {"OSS 中转接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
-	"riskDlMode": {"下载加速接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
-	"riskMirrorMode": {"gh-mirror 镜像接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
-	"riskSiteMode": {"全站加速接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
-	"riskWebMode": {"主站 web 接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
-	"riskWwwMode": {"官网 www 接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
-	"riskGeneralMode": {"通用端口接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
-	"riskNetCcMode": {"CC 连坐接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
-	"licEnforce": {"授权闸门", "bool", "", "关闭时只记日志不拦截；打开后未授权的构建立即被拒绝。", nil, nil, nil},
-	"licEnforceAt": {"定时开闸时间", "iso", "", "到点后自动开闸，无需人工干预。留空表示不定时。", nil, nil, nil},
-	"licDays": {"激活有效期", "num", "天", "激活码换来的令牌有效期。", 1, 3650, nil},
-	"licOfficialDays": {"官方构建令牌有效期", "num", "天", "带构建签名的客户端自动换来的令牌有效期，缩短可加快密钥轮换的生效速度。", 1, 365, nil},
-	"licTryPerDay": {"每来源每日激活尝试", "num", "次", "防止离线爆破激活码。", 1, 1000, nil},
-	"licDeviceRegPerIpDay": {"每来源每日登记设备", "num", "台", "同一个 IP 每天最多让多少台「首次出现」的设备进入后台列表。", 1, 100000, nil},
-	"licTouchHours": {"设备活跃刷新间隔", "num", "小时", "同一设备多久刷新一次最近活跃时间，调小会让写入更频繁。", 1, 168, nil},
-	"licLegacyUntil": {"旧客户端豁免截止", "iso", "", "没有构建签名的老版本在此时间前不受闸门影响。留空表示不豁免。", nil, nil, nil},
-	"licBrowserStrict": {"网页端严格判定", "bool", "", "要求网页请求同时带齐 Fetch 元数据、来源白名单与正常浏览器 UA。站点被误伤时可临时关闭。", nil, nil, nil},
-	"licCodeMaxDevices": {"单个激活码可绑定设备数", "num", "台", "同一枚激活码最多换多少台设备的令牌，0 表示不限。重装同机不重复计数。", 0, 100, nil},
-	"admSessionHours": {"后台会话时长", "num", "小时", "登录后 Cookie 的有效期，过期需要重新登录。", 1, 168, nil},
-	"admLoginFailLimit": {"登录失败锁定阈值", "num", "次", "同一来源在窗口期内失败多少次后暂时禁止登录。", 1, 100, nil},
+	"dlDailyLimit":          {"每设备每日下载次数", "num", "次", "同一台设备 24 小时内最多取几次下载票据，0 表示不限。", 0, 10000, nil},
+	"dlIpDailyCap":          {"每来源 IP 每日下载兜底", "num", "次", "设备码可以换，IP 不好换：这里再记一本按 IP 的总账。0 表示按「每设备额度 ×8」自动推算。", 0, 100000, nil},
+	"dlTicketMinutes":       {"下载票据有效期", "num", "分钟", "票据与直链同一时间过期。调长会让被转发链接的风险窗口变大。", 5, 240, nil},
+	"dlMode":                {"下载通道", "enum", "", "auto 优先直连 OSS；relay 强制走中继；direct 只签直链。", nil, nil, []string{"auto", "relay", "direct"}},
+	"signPerIpPerDay":       {"每来源每日上传签名", "num", "次", "上传前取直传签名的次数上限，按来源 IP 计。", 1, 1000, nil},
+	"signGlobalPerDay":      {"全局每日上传签名", "num", "次", "所有来源合计的每日上传签名上限。", 1, 100000, nil},
+	"signGlobalGbPerDay":    {"全局每日上送流量", "num", "GB", "每日上传总量上限，防止被当成免费网盘。", 1, 2000, nil},
+	"submitMaxPerDay":       {"每设备每日投稿", "num", "次", "同一台设备 24 小时内最多提交几次，0 表示不限。", 0, 200, nil},
+	"submitMaxPending":      {"每设备待审上限", "num", "条", "同设备同时挂起多少条待审投稿后拒绝新提交，0 表示不限。", 0, 100, nil},
+	"submitRequireSource":   {"强制要求安装包或仓库", "bool", "", "打开时只填外链的投稿会被拒绝。", nil, nil, nil},
+	"echoMaxPerDay":         {"回声洞每日条数", "num", "条", "每来源每天最多投几张字条，0 表示不限。", 0, 200, nil},
+	"echoMaxLen":            {"回声洞字数上限", "num", "字", "单张字条允许的最大字数。", 20, 2000, nil},
+	"feedbackMaxPerDay":     {"反馈每日条数", "num", "条", "每来源每天最多提交几条反馈，0 表示不限。", 0, 200, nil},
+	"annTextMax":            {"喊话字数上限", "num", "字", "客户端与后台共用这个上限。", 10, 500, nil},
+	"annTtlSec":             {"喊话保留时长", "num", "秒", "一条喊话在存储里保留多久；超过仍未被取走就丢弃。", 10, 3600, nil},
+	"annRateSec":            {"喊话最小间隔", "num", "秒", "同一配对码两次发送之间的冷却时间，0 表示不限（后台发送不受此限）。", 0, 3600, nil},
+	"annPairDeviceMax":      {"单配对码在线设备上限", "num", "台", "一个配对码最多登记多少台设备，超过后新设备返回「已满」。", 1, 1024, nil},
+	"annNewPairPerIpDay":    {"每来源每日新建配对码", "num", "个", "配对码只有 6 位，这个配额挡住用随机码刷出大量注册表。", 1, 10000, nil},
+	"repDlTicketMin":        {"下载票据 · 每分钟", "num", "次", "同一设备每分钟能取几次下载票据；7 个接口按设备码分别计数。", 1, 100000, nil},
+	"repDlTicketDay":        {"下载票据 · 每日", "num", "次", "", 1, 1000000, nil},
+	"repOssSignMin":         {"上传签名 · 每分钟", "num", "次", "", 1, 100000, nil},
+	"repOssSignDay":         {"上传签名 · 每日", "num", "次", "", 1, 1000000, nil},
+	"repMirrorSignMin":      {"加速签名 · 每分钟", "num", "次", "", 1, 100000, nil},
+	"repMirrorSignDay":      {"加速签名 · 每日", "num", "次", "", 1, 1000000, nil},
+	"repSubmitMin":          {"投稿 · 每分钟", "num", "次", "", 1, 10000, nil},
+	"repSubmitDay":          {"投稿 · 每日", "num", "次", "", 1, 10000, nil},
+	"repEchoMin":            {"回声洞 · 每分钟", "num", "次", "", 1, 10000, nil},
+	"repEchoDay":            {"回声洞 · 每日", "num", "次", "", 1, 10000, nil},
+	"repFeedbackMin":        {"反馈 · 每分钟", "num", "次", "", 1, 10000, nil},
+	"repFeedbackDay":        {"反馈 · 每日", "num", "次", "", 1, 10000, nil},
+	"repActivateMin":        {"激活尝试 · 每分钟", "num", "次", "", 1, 10000, nil},
+	"repActivateDay":        {"激活尝试 · 每日", "num", "次", "", 1, 10000, nil},
+	"riskMlOn":              {"模型推理", "bool", "", "关闭后只用规则信号；模型管理、解释与本地巡检仍可用。", nil, nil, nil},
+	"riskAutoBan":           {"模型自动封禁", "bool", "", "高置信请求在本次响应直接 429，并临时封禁来源 IP。", nil, nil, nil},
+	"riskMlAct":             {"自动封禁最低模型分", "num", "", "还需叠加至少一条强规则信号；调低会增加误封。", 0.5, 0.999, nil},
+	"riskBanBaseMin":        {"首次封禁时长", "num", "分钟", "7 天内再犯按 3 倍递进，最长不超过下面的上限。", 1, 1440, nil},
+	"riskBanMaxMin":         {"封禁时长上限", "num", "分钟", "递进封禁的封顶值；手动封禁不受此限制。", 1, 1440, nil},
+	"riskAllowIps":          {"封禁白名单", "ips", "", "精确 IP 或 IPv4 CIDR，逗号分隔。白名单最高优先，手动封禁也会被拒绝。", nil, nil, nil},
+	"riskSshBan":            {"SSH 失败联动封禁", "bool", "", "观测台上报的 SSH 失败量达标时，封禁该 IP 的 API 访问。", nil, nil, nil},
+	"riskSshHits":           {"SSH 失败次数阈值", "num", "次", "统计窗口内累计失败次数达到该值即封禁。", 2, 500, nil},
+	"riskSshInvalidHits":    {"SSH 无效用户名阈值", "num", "次", "使用不存在的用户名尝试登录时，达到该次数即加速封禁，通常应低于总失败阈值。", 1, 100, nil},
+	"riskSshBanMin":         {"SSH 联动封禁时长", "num", "分钟", "SSH 攻击 IP 的 API 封禁时长。", 1, 1440, nil},
+	"riskSshWindowMin":      {"SSH 统计窗口", "num", "分钟", "只统计最近这段时间内的 SSH 失败。", 1, 1440, nil},
+	"riskBanMinHits":        {"重复命中封禁阈值", "num", "次", "滑动窗口内同一 IP 高置信命中达到该次数才自动封禁；调高更保守。", 1, 20, nil},
+	"riskBanMinPaths":       {"重复命中路径数", "num", "条", "与上面的次数同时满足才会触发重复命中封禁，避免单接口抖动误封。", 2, 10, nil},
+	"riskTrustHours":        {"误报解封信任时长", "num", "小时", "手动解封并标记误报后，该 IP 在此期间不会被自动封禁；0 表示关闭。", 0, 168, nil},
+	"riskActionLine":        {"动作线（置信度）", "num", "", "累计置信度达到该分数且有多条独立证据时才执行封禁；低于此线只标记。", 1, 100, nil},
+	"riskThrottleLine":      {"限流建议线", "num", "", "达到该分数在观测台标记为“建议限流”，但不自动阻断。", 1, 100, nil},
+	"riskMinEvidence":       {"动作最少证据类数", "num", "类", "动作线之上仍需至少这么多类独立信号（或跨多路径累积），单一指标不会判死刑。", 1, 6, nil},
+	"riskOssBan":            {"OSS 面联动封禁", "bool", "", "OSS 鉴权失败/越权列举达到阈值时封禁来源 IP；纯下载量不会触发。", nil, nil, nil},
+	"riskOssHits":           {"OSS 失败次数阈值", "num", "次", "OSS 401/403、越权列举或删除在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskDlBan":             {"下载面联动封禁", "bool", "", "签名失败、路径探测、盗链达到阈值时封禁；多线程分段下载不计入。", nil, nil, nil},
+	"riskDlHits":            {"下载面失败次数阈值", "num", "次", "下载面签名失败、探测或盗链在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskMirrorBan":         {"镜像面联动封禁", "bool", "", "镜像路径穿越/仓库探测达到阈值时封禁来源 IP。", nil, nil, nil},
+	"riskMirrorHits":        {"镜像面失败次数阈值", "num", "次", "镜像面探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskSiteBan":           {"全站代理联动封禁", "bool", "", "全站代理的扫描器探测、敏感路径与 444 断连达到阈值时封禁。", nil, nil, nil},
+	"riskSiteHits":          {"全站代理失败次数阈值", "num", "次", "全站代理扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskSiteCriticalHits":  {"凭据文件快速封禁阈值", "num", "个路径", "同一 IP 请求不同凭据/密钥文件（.aws、.git、.env、.npmrc 等）达到该数量即快速封禁。", 1, 20, nil},
+	"riskDeviceLink":        {"封禁联动设备码", "bool", "", "已登记设备随 IP 一起被封禁；只在事件带设备码且该设备已登记时生效。", nil, nil, nil},
+	"riskLearnOn":           {"自学习", "bool", "", "用人工标注与高置信自动样本做增量更新，带锚点守卫与版本回滚。", nil, nil, nil},
+	"riskLearnMin":          {"自动学习最少新增标注", "num", "条", "新增标注达到该数量后，下次巡检触发一次自动学习；手动学习不受限制。", 5, 500, nil},
+	"riskWebBan":            {"主站 web 联动封禁", "bool", "", "主站静态页与接口的扫描器探测、敏感路径等达到阈值时封禁来源 IP。", nil, nil, nil},
+	"riskWebHits":           {"主站 web 失败次数阈值", "num", "次", "主站扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskWebBanMin":         {"主站 web 封禁时长", "num", "分钟", "主站面自动封禁的基础时长。", 1, 1440, nil},
+	"riskWwwBan":            {"官网 www 联动封禁", "bool", "", "官网 www 的扫描器探测、敏感路径等达到阈值时封禁来源 IP。", nil, nil, nil},
+	"riskWwwHits":           {"官网 www 失败次数阈值", "num", "次", "官网 www 扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskWwwBanMin":         {"官网 www 封禁时长", "num", "分钟", "官网 www 自动封禁的基础时长。", 1, 1440, nil},
+	"riskGeneralBan":        {"通用端口联动封禁", "bool", "", "RDP 3389 / 8443、AstrBot 6186、FRP 7000 等其余对外开放服务的异常探测达到阈值时封禁。", nil, nil, nil},
+	"riskGeneralHits":       {"通用端口失败次数阈值", "num", "次", "通用端口异常探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskGeneralBanMin":     {"通用端口封禁时长", "num", "分钟", "通用端口自动封禁的基础时长。", 1, 1440, nil},
+	"riskNetCcBan":          {"CC 连坐封禁", "bool", "", "同网段多个来源动态证据达标时封禁该 CIDR。", nil, nil, nil},
+	"riskNetCcMinIps":       {"CC 连坐最少来源 IP", "num", "个", "窗口内同网段至少这么多来源才触发 CC 连坐。", 2, 10, nil},
+	"riskNetCcMinHits":      {"CC 连坐最少动态证据", "num", "次", "窗口内同网段累计动态证据达到该次数才触发 CC 连坐。", 3, 200, nil},
+	"riskNetCcWindowMin":    {"CC 连坐统计窗口", "num", "分钟", "只统计最近这段时间内的动态证据。", 1, 60, nil},
+	"riskNetCcBanMin":       {"CC 连坐封禁时长", "num", "分钟", "CC 连坐封禁网段的基础时长。", 30, 1440, nil},
+	"riskSshMode":           {"SSH 登录接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskOssMode":           {"OSS 中转接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskDlMode":            {"下载加速接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskMirrorMode":        {"gh-mirror 镜像接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskSiteMode":          {"全站加速接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskWebMode":           {"主站 web 接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskWwwMode":           {"官网 www 接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskGeneralMode":       {"通用端口接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskNetCcMode":         {"CC 连坐接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"licEnforce":            {"授权闸门", "bool", "", "关闭时只记日志不拦截；打开后未授权的构建立即被拒绝。", nil, nil, nil},
+	"licEnforceAt":          {"定时开闸时间", "iso", "", "到点后自动开闸，无需人工干预。留空表示不定时。", nil, nil, nil},
+	"licDays":               {"激活有效期", "num", "天", "激活码换来的令牌有效期。", 1, 3650, nil},
+	"licOfficialDays":       {"官方构建令牌有效期", "num", "天", "带构建签名的客户端自动换来的令牌有效期，缩短可加快密钥轮换的生效速度。", 1, 365, nil},
+	"licTryPerDay":          {"每来源每日激活尝试", "num", "次", "防止离线爆破激活码。", 1, 1000, nil},
+	"licDeviceRegPerIpDay":  {"每来源每日登记设备", "num", "台", "同一个 IP 每天最多让多少台「首次出现」的设备进入后台列表。", 1, 100000, nil},
+	"licTouchHours":         {"设备活跃刷新间隔", "num", "小时", "同一设备多久刷新一次最近活跃时间，调小会让写入更频繁。", 1, 168, nil},
+	"licLegacyUntil":        {"旧客户端豁免截止", "iso", "", "没有构建签名的老版本在此时间前不受闸门影响。留空表示不豁免。", nil, nil, nil},
+	"licBrowserStrict":      {"网页端严格判定", "bool", "", "要求网页请求同时带齐 Fetch 元数据、来源白名单与正常浏览器 UA。站点被误伤时可临时关闭。", nil, nil, nil},
+	"licCodeMaxDevices":     {"单个激活码可绑定设备数", "num", "台", "同一枚激活码最多换多少台设备的令牌，0 表示不限。重装同机不重复计数。", 0, 100, nil},
+	"admSessionHours":       {"后台会话时长", "num", "小时", "登录后 Cookie 的有效期，过期需要重新登录。", 1, 168, nil},
+	"admLoginFailLimit":     {"登录失败锁定阈值", "num", "次", "同一来源在窗口期内失败多少次后暂时禁止登录。", 1, 100, nil},
 	"admLoginFailWindowMin": {"登录失败统计窗口", "num", "分钟", "锁定时长与统计窗口一致，从最后一次失败开始算。", 1, 1440, nil},
 }
 
 var settingDefaults = map[string]any{
-	"dlDailyLimit": 25,
-	"dlIpDailyCap": 0,
-	"dlTicketMinutes": 15,
-	"dlMode": "relay",
-	"signPerIpPerDay": 20,
-	"signGlobalPerDay": 3000,
-	"signGlobalGbPerDay": 20,
-	"submitMaxPerDay": 8,
-	"submitMaxPending": 3,
-	"submitRequireSource": true,
-	"echoMaxPerDay": 10,
-	"echoMaxLen": 200,
-	"feedbackMaxPerDay": 10,
-	"annTextMax": 100,
-	"annTtlSec": 180,
-	"annRateSec": 10,
-	"annPairDeviceMax": 128,
-	"annNewPairPerIpDay": 100,
-	"repDlTicketMin": 60,
-	"repDlTicketDay": 1200,
-	"repOssSignMin": 40,
-	"repOssSignDay": 800,
-	"repMirrorSignMin": 40,
-	"repMirrorSignDay": 800,
-	"repSubmitMin": 6,
-	"repSubmitDay": 30,
-	"repEchoMin": 20,
-	"repEchoDay": 200,
-	"repFeedbackMin": 10,
-	"repFeedbackDay": 100,
-	"repActivateMin": 10,
-	"repActivateDay": 60,
-	"riskMlOn": true,
-	"riskAutoBan": true,
-	"riskMlAct": 0.9,
-	"riskBanBaseMin": 10,
-	"riskBanMaxMin": 60,
-	"riskAllowIps": "",
-	"riskSshBan": true,
-	"riskSshHits": 8,
-	"riskSshInvalidHits": 3,
-	"riskSshBanMin": 60,
-	"riskSshWindowMin": 15,
-	"riskBanMinHits": 3,
-	"riskBanMinPaths": 2,
-	"riskTrustHours": 24,
-	"riskActionLine": 70,
-	"riskThrottleLine": 35,
-	"riskMinEvidence": 2,
-	"riskOssBan": true,
-	"riskOssHits": 4,
-	"riskDlBan": true,
-	"riskDlHits": 8,
-	"riskMirrorBan": true,
-	"riskMirrorHits": 6,
-	"riskSiteBan": true,
-	"riskSiteHits": 6,
-	"riskSiteCriticalHits": 2,
-	"riskDeviceLink": true,
-	"riskLearnOn": true,
-	"riskLearnMin": 20,
-	"riskWebBan": true,
-	"riskWebHits": 6,
-	"riskWebBanMin": 30,
-	"riskWwwBan": true,
-	"riskWwwHits": 6,
-	"riskWwwBanMin": 30,
-	"riskGeneralBan": true,
-	"riskGeneralHits": 8,
-	"riskGeneralBanMin": 60,
-	"riskNetCcBan": true,
-	"riskNetCcMinIps": 4,
-	"riskNetCcMinHits": 24,
-	"riskNetCcWindowMin": 10,
-	"riskNetCcBanMin": 180,
-	"riskSshMode": 1,
-	"riskOssMode": 1,
-	"riskDlMode": 1,
-	"riskMirrorMode": 1,
-	"riskSiteMode": 1,
-	"riskWebMode": 1,
-	"riskWwwMode": 1,
-	"riskGeneralMode": 1,
-	"riskNetCcMode": 1,
-	"licEnforce": false,
-	"licEnforceAt": "",
-	"licDays": 365,
-	"licOfficialDays": 30,
-	"licTryPerDay": 30,
-	"licDeviceRegPerIpDay": 500,
-	"licTouchHours": 6,
-	"licLegacyUntil": "",
-	"licBrowserStrict": false,
-	"licCodeMaxDevices": 5,
-	"admSessionHours": 12,
-	"admLoginFailLimit": 10,
+	"dlDailyLimit":          25,
+	"dlIpDailyCap":          0,
+	"dlTicketMinutes":       15,
+	"dlMode":                "relay",
+	"signPerIpPerDay":       20,
+	"signGlobalPerDay":      3000,
+	"signGlobalGbPerDay":    20,
+	"submitMaxPerDay":       8,
+	"submitMaxPending":      3,
+	"submitRequireSource":   true,
+	"echoMaxPerDay":         10,
+	"echoMaxLen":            200,
+	"feedbackMaxPerDay":     10,
+	"annTextMax":            100,
+	"annTtlSec":             180,
+	"annRateSec":            10,
+	"annPairDeviceMax":      128,
+	"annNewPairPerIpDay":    100,
+	"repDlTicketMin":        60,
+	"repDlTicketDay":        1200,
+	"repOssSignMin":         40,
+	"repOssSignDay":         800,
+	"repMirrorSignMin":      40,
+	"repMirrorSignDay":      800,
+	"repSubmitMin":          6,
+	"repSubmitDay":          30,
+	"repEchoMin":            20,
+	"repEchoDay":            200,
+	"repFeedbackMin":        10,
+	"repFeedbackDay":        100,
+	"repActivateMin":        10,
+	"repActivateDay":        60,
+	"riskMlOn":              true,
+	"riskAutoBan":           true,
+	"riskMlAct":             0.9,
+	"riskBanBaseMin":        10,
+	"riskBanMaxMin":         60,
+	"riskAllowIps":          "",
+	"riskSshBan":            true,
+	"riskSshHits":           8,
+	"riskSshInvalidHits":    3,
+	"riskSshBanMin":         60,
+	"riskSshWindowMin":      15,
+	"riskBanMinHits":        3,
+	"riskBanMinPaths":       2,
+	"riskTrustHours":        24,
+	"riskActionLine":        70,
+	"riskThrottleLine":      35,
+	"riskMinEvidence":       2,
+	"riskOssBan":            true,
+	"riskOssHits":           4,
+	"riskDlBan":             true,
+	"riskDlHits":            8,
+	"riskMirrorBan":         true,
+	"riskMirrorHits":        6,
+	"riskSiteBan":           true,
+	"riskSiteHits":          6,
+	"riskSiteCriticalHits":  2,
+	"riskDeviceLink":        true,
+	"riskLearnOn":           true,
+	"riskLearnMin":          20,
+	"riskWebBan":            true,
+	"riskWebHits":           6,
+	"riskWebBanMin":         30,
+	"riskWwwBan":            true,
+	"riskWwwHits":           6,
+	"riskWwwBanMin":         30,
+	"riskGeneralBan":        true,
+	"riskGeneralHits":       8,
+	"riskGeneralBanMin":     60,
+	"riskNetCcBan":          true,
+	"riskNetCcMinIps":       4,
+	"riskNetCcMinHits":      24,
+	"riskNetCcWindowMin":    10,
+	"riskNetCcBanMin":       180,
+	"riskSshMode":           1,
+	"riskOssMode":           1,
+	"riskDlMode":            1,
+	"riskMirrorMode":        1,
+	"riskSiteMode":          1,
+	"riskWebMode":           1,
+	"riskWwwMode":           1,
+	"riskGeneralMode":       1,
+	"riskNetCcMode":         1,
+	"licEnforce":            false,
+	"licEnforceAt":          "",
+	"licDays":               365,
+	"licOfficialDays":       30,
+	"licTryPerDay":          30,
+	"licDeviceRegPerIpDay":  500,
+	"licTouchHours":         6,
+	"licLegacyUntil":        "",
+	"licBrowserStrict":      false,
+	"licCodeMaxDevices":     5,
+	"admSessionHours":       12,
+	"admLoginFailLimit":     10,
 	"admLoginFailWindowMin": 30,
 }
 
 type settingGroupDef struct {
 	ID, Title, Hint string
-	Keys []string
+	Keys            []string
 }
 
 var riskSettingGroups = []settingGroupDef{
@@ -3075,7 +3090,7 @@ func riskSettingCoerce(key string, raw any) (any, string) {
 					return nil, "CIDR 格式不正确：" + riskTruncRunes(p, 32)
 				}
 			} else if net.ParseIP(p) == nil {
-				okv6 := strings.Contains(p, ":") && len(p) >= 3 && len(p) <= 64 && regexp.MustCompile(`^[0-9a-fA-F:.]+$`).MatchString(p)
+				okv6 := strings.Contains(p, ":") && len(p) >= 3 && len(p) <= 64 && adminIPv6LiteralRe.MatchString(p)
 				if !okv6 {
 					return nil, "IP 格式不正确：" + riskTruncRunes(p, 32)
 				}

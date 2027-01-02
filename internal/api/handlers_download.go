@@ -22,10 +22,10 @@ import (
 // ---- relay protocol ------------------------------------------------------
 
 type dlRelay struct {
-	status  int
-	headers map[string]string
-	body    io.ReadCloser
-	text    string
+	status    int
+	headers   map[string]string
+	body      io.ReadCloser
+	text      string
 	hasStream bool
 }
 
@@ -104,11 +104,11 @@ func dlOssSignedUrl(app *App, method, key string, extraQuery map[string]string) 
 	encKey := dlEncodeSegment(key)
 	canonicalURI := "/" + bucket + "/" + encKey
 	query := map[string]string{
-		"x-oss-additional-headers":   "host",
-		"x-oss-credential":           app.Cfg.Get("OSS_ACCESS_KEY_ID", "") + "/" + scope,
-		"x-oss-date":                 amzDate,
-		"x-oss-expires":              "900",
-		"x-oss-signature-version":    "OSS4-HMAC-SHA256",
+		"x-oss-additional-headers": "host",
+		"x-oss-credential":         app.Cfg.Get("OSS_ACCESS_KEY_ID", "") + "/" + scope,
+		"x-oss-date":               amzDate,
+		"x-oss-expires":            "900",
+		"x-oss-signature-version":  "OSS4-HMAC-SHA256",
 	}
 	for k, v := range extraQuery {
 		query[k] = v
@@ -337,14 +337,20 @@ type dlListObject struct {
 	LastModified string  `json:"lastModified"`
 }
 
+var (
+	dlXMLReplacer       = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&quot;", "\"", "&apos;", "'", "&amp;", "&")
+	dlNumericEntityRe   = regexp.MustCompile(`&#(\d+);`)
+	dlXMLKeyRe          = regexp.MustCompile(`(?s)<Key>(.*?)</Key>`)
+	dlXMLSizeRe         = regexp.MustCompile(`(?s)<Size>(.*?)</Size>`)
+	dlXMLLastModifiedRe = regexp.MustCompile(`(?s)<LastModified>(.*?)</LastModified>`)
+	dlXMLIsTruncatedRe  = regexp.MustCompile(`(?s)<IsTruncated>(.*?)</IsTruncated>`)
+	dlXMLNextTokenRe    = regexp.MustCompile(`(?s)<NextContinuationToken>(.*?)</NextContinuationToken>`)
+)
+
 func dlDecodeXML(s string) string {
-	replacer := strings.NewReplacer(
-		"&lt;", "<", "&gt;", ">", "&quot;", "\"", "&apos;", "'", "&amp;", "&",
-	)
-	s = replacer.Replace(s)
-	numeric := regexp.MustCompile(`&#(\d+);`)
-	s = numeric.ReplaceAllStringFunc(s, func(m string) string {
-		sub := numeric.FindStringSubmatch(m)
+	s = dlXMLReplacer.Replace(s)
+	s = dlNumericEntityRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := dlNumericEntityRe.FindStringSubmatch(m)
 		n, _ := strconv.Atoi(sub[1])
 		return string(rune(n))
 	})
@@ -354,22 +360,19 @@ func dlDecodeXML(s string) string {
 
 func dlParseListXML(xmlText string) (objects []dlListObject, nextToken string) {
 	parts := strings.Split(xmlText, "<Contents>")
-	reKey := regexp.MustCompile(`(?s)<Key>(.*?)</Key>`)
-	reSize := regexp.MustCompile(`(?s)<Size>(.*?)</Size>`)
-	reLM := regexp.MustCompile(`(?s)<LastModified>(.*?)</LastModified>`)
 	for _, b := range parts[1:] {
-		m := reKey.FindStringSubmatch(b)
+		m := dlXMLKeyRe.FindStringSubmatch(b)
 		if m == nil {
 			continue
 		}
 		size := float64(0)
-		if sm := reSize.FindStringSubmatch(b); sm != nil {
+		if sm := dlXMLSizeRe.FindStringSubmatch(b); sm != nil {
 			if f, err := strconv.ParseFloat(strings.TrimSpace(sm[1]), 64); err == nil {
 				size = f
 			}
 		}
 		lm := ""
-		if lmm := reLM.FindStringSubmatch(b); lmm != nil {
+		if lmm := dlXMLLastModifiedRe.FindStringSubmatch(b); lmm != nil {
 			lm = lmm[1]
 		}
 		objects = append(objects, dlListObject{
@@ -378,12 +381,9 @@ func dlParseListXML(xmlText string) (objects []dlListObject, nextToken string) {
 			LastModified: lm,
 		})
 	}
-	if reTrunc := regexp.MustCompile(`(?s)<IsTruncated>(.*?)</IsTruncated>`); reTrunc.MatchString(xmlText) {
-		m := reTrunc.FindStringSubmatch(xmlText)
-		if strings.TrimSpace(m[1]) == "true" {
-			if nm := regexp.MustCompile(`(?s)<NextContinuationToken>(.*?)</NextContinuationToken>`).FindStringSubmatch(xmlText); nm != nil {
-				nextToken = dlDecodeXML(nm[1])
-			}
+	if m := dlXMLIsTruncatedRe.FindStringSubmatch(xmlText); m != nil && strings.TrimSpace(m[1]) == "true" {
+		if nm := dlXMLNextTokenRe.FindStringSubmatch(xmlText); nm != nil {
+			nextToken = dlDecodeXML(nm[1])
 		}
 	}
 	return objects, nextToken
@@ -964,4 +964,3 @@ func indexOfCrlfCrlf(buf []byte) int {
 	}
 	return -1
 }
-

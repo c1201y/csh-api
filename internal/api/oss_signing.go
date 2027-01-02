@@ -29,6 +29,8 @@ type signEnv interface {
 // Generic helpers (shared with announce/status handlers).
 // ---------------------------------------------------------------------------
 
+var ossMultiDotRe = regexp.MustCompile(`\.{2,}`)
+
 func pad2(n int) string {
 	if n < 0 {
 		n = -n
@@ -126,7 +128,7 @@ func ossSafeName(raw string) string {
 	}
 	base = b.String()
 	base = strings.TrimLeft(base, ".")
-	base = regexp.MustCompile(`\.{2,}`).ReplaceAllString(base, ".")
+	base = ossMultiDotRe.ReplaceAllString(base, ".")
 	base = strings.TrimRight(base, " .")
 	base = strings.TrimSpace(base)
 	if base == "" {
@@ -181,15 +183,15 @@ func sniffImage(b []byte) string {
 const ossAlgo = "OSS4-HMAC-SHA256"
 
 type ossV4Context struct {
-	region    string
-	endpoint  string
-	bucket    string
-	host      string
-	dateStr   string
-	amzDate   string
-	scope     string
-	keyID     string
-	secret    string
+	region     string
+	endpoint   string
+	bucket     string
+	host       string
+	dateStr    string
+	amzDate    string
+	scope      string
+	keyID      string
+	secret     string
 	publicBase string
 }
 
@@ -264,11 +266,11 @@ func ossPresignPut(env signEnv, key, contentType string, expiresIn int, now time
 	ctx := newOSSV4Context(env, now)
 	encKey := encodeOSSKey(key)
 	query := map[string]string{
-		"x-oss-additional-headers":    "host",
-		"x-oss-credential":            ctx.keyID + "/" + ctx.scope,
-		"x-oss-date":                  ctx.amzDate,
-		"x-oss-expires":               strconv.Itoa(expiresIn),
-		"x-oss-signature-version":     ossAlgo,
+		"x-oss-additional-headers": "host",
+		"x-oss-credential":         ctx.keyID + "/" + ctx.scope,
+		"x-oss-date":               ctx.amzDate,
+		"x-oss-expires":            strconv.Itoa(expiresIn),
+		"x-oss-signature-version":  ossAlgo,
 	}
 	canonicalQuery := ossCanonicalQuery(query)
 	canonicalHeaders := "content-type:" + contentType + "\nhost:" + ctx.host + "\n"

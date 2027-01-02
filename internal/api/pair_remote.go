@@ -56,9 +56,14 @@ func prText(v any) string {
 	return riskStr(v)
 }
 
+var prCST = time.FixedZone("CST", 8*3600)
+
 func prClipRunes(s string, max int) string {
 	if max <= 0 {
 		return ""
+	}
+	if len(s) <= max {
+		return s
 	}
 	r := []rune(s)
 	if len(r) <= max {
@@ -170,9 +175,8 @@ func prRateFail(a *App, key string, windowMs int64, now int64) int {
 }
 
 func prNextBeijingMidnight(now int64) int64 {
-	cst := time.FixedZone("CST", 8*3600)
-	t := time.UnixMilli(now).In(cst)
-	next := time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, cst)
+	t := time.UnixMilli(now).In(prCST)
+	next := time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, prCST)
 	return next.UnixMilli()
 }
 
@@ -301,12 +305,12 @@ func (a *App) handlePairCreate(c *RequestContext) {
 	}
 	name := prClipRunes(strings.TrimSpace(prText(obj["name"])), 32)
 	now := prNow()
+	prMu.Lock()
+	defer prMu.Unlock()
 	if !prRateHit(a, "pair:r:"+prIPHash(c.IP), 3600*1000, prPairPerHour, now) {
 		a.prWriteJSON(c, http.StatusTooManyRequests, errBody("rate_limited"))
 		return
 	}
-	prMu.Lock()
-	defer prMu.Unlock()
 	if d := riskKvJson(a.KV, "pair:d:"+deviceID); d != nil {
 		code := strings.TrimSpace(prText(d["code"]))
 		if rec := prPairActiveCode(a, code, deviceID, now); rec != nil {
@@ -351,12 +355,12 @@ func (a *App) handlePairRefresh(c *RequestContext) {
 	name := prClipRunes(strings.TrimSpace(prText(obj["name"])), 32)
 	reqCode := strings.TrimSpace(prText(obj["code"]))
 	now := prNow()
+	prMu.Lock()
+	defer prMu.Unlock()
 	if !prRateHit(a, "pair:r:"+prIPHash(c.IP), 3600*1000, prPairPerHour, now) {
 		a.prWriteJSON(c, http.StatusTooManyRequests, errBody("rate_limited"))
 		return
 	}
-	prMu.Lock()
-	defer prMu.Unlock()
 	exp := prNextBeijingMidnight(now)
 	if reqCode != "" {
 		if rec := prPairActiveCode(a, reqCode, deviceID, now); rec != nil {
@@ -490,8 +494,6 @@ func (a *App) handlePairLookup(c *RequestContext) {
 		})
 		return
 	}
-	rec["lastTouch"] = now
-	prKvSave(a, "pair:c:"+code, rec)
 	reg := a.prRmcRegDevices(code, now)
 	online := prRegOnlineCount(reg, now) > 0
 	// 记录手机配对申请（同 IP 30 秒去重，5 分钟有效，最多 10 条）
@@ -502,13 +504,16 @@ func (a *App) handlePairLookup(c *RequestContext) {
 	arr := riskSlice(prKvAny(a, "gate:rmc:ap:"+code))
 	kept := []any{}
 	dup := false
+	changed := false
 	for _, v := range arr {
 		m := riskMap(v)
 		if m == nil {
+			changed = true
 			continue
 		}
 		ts := int64(riskNum(m["ts"], 0))
 		if ts <= now-prPairApplyTTLMS {
+			changed = true
 			continue
 		}
 		if prText(m["ip"]) == ip && now-ts < prPairApplyDedupMS {
@@ -518,11 +523,15 @@ func (a *App) handlePairLookup(c *RequestContext) {
 	}
 	if !dup {
 		kept = append(kept, map[string]any{"id": prNewJobID(now), "ip": ip, "ts": now})
+		changed = true
 	}
 	if len(kept) > prPairApplyMax {
 		kept = kept[len(kept)-prPairApplyMax:]
+		changed = true
 	}
-	prKvSave(a, "gate:rmc:ap:"+code, kept)
+	if changed {
+		prKvSave(a, "gate:rmc:ap:"+code, kept)
+	}
 	a.prWriteJSON(c, http.StatusOK, map[string]any{
 		"ok": true, "exists": true, "online": online,
 		"name": prText(rec["name"]), "expiresAt": int64(riskNum(rec["expiresAt"], 0)),
@@ -726,14 +735,20 @@ func (a *App) handleRemotePoll(c *RequestContext) {
 		return
 	}
 	reg := a.prRmcRegDevices(code, now)
-	prRegPrune(reg, now)
+	regDirty := prRegPrune(reg, now)
 	if _, exists := reg[deviceID]; !exists && len(reg) >= prRmcDeviceMax {
+		if regDirty {
+			prRegSave(a, code, reg)
+		}
 		a.prWriteJSON(c, http.StatusForbidden, map[string]any{"error": "pair_full", "message": "这个配对码下的设备数已满。"})
 		return
 	}
 	last := prRegTouch(reg, deviceID)
 	if last == 0 || now-last > prRmcTouchMS {
 		reg[deviceID] = map[string]any{"t": now}
+		regDirty = true
+	}
+	if regDirty {
 		prRegSave(a, code, reg)
 	}
 	items := prQueueLoad(a, code)
@@ -804,11 +819,19 @@ func (a *App) handleRemoteResult(c *RequestContext) {
 	now := prNow()
 	prMu.Lock()
 	defer prMu.Unlock()
+	if !prPairCodeUsable(a, code, now) {
+		a.prWriteJSON(c, http.StatusForbidden, errBody("code_expired"))
+		return
+	}
 	jKey := "gate:rmc:j:" + code + ":" + id
 	rec := riskKvJson(a.KV, jKey)
 	if rec == nil || !prRecAlive(rec, now) {
 		prKvDelete(a, jKey)
 		a.prWriteJSON(c, http.StatusForbidden, errBody("not_found"))
+		return
+	}
+	if by := strings.TrimSpace(prText(rec["takenBy"])); by != "" && by != deviceID {
+		a.prWriteJSON(c, http.StatusForbidden, errBody("forbidden"))
 		return
 	}
 	okFlag, _ := riskCoerceBool(obj["ok"])
@@ -827,7 +850,7 @@ func (a *App) handleRemoteResult(c *RequestContext) {
 func (a *App) handleRemoteCheck(c *RequestContext) {
 	code := strings.TrimSpace(c.URL.Query().Get("pairCode"))
 	id := strings.TrimSpace(c.URL.Query().Get("id"))
-	if !prPairCodeRE.MatchString(code) || id == "" {
+	if !prPairCodeRE.MatchString(code) || id == "" || len(id) > prRmcIDMax {
 		a.prWriteJSON(c, http.StatusBadRequest, errBody("bad_request"))
 		return
 	}
