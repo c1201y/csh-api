@@ -8,7 +8,6 @@ REMOTE=https://github.com/c1201y/csh-api.git
 REMOTE_PROXY=https://download.classsoftwarehub.cn:8426/c1201y/csh-api.git
 BRANCH=deploy-go-ecs
 GO_DIR=/opt/csh-backend-go
-INCOMING=/tmp/csh-go-incoming
 STATE=/var/lib/csh-backend-go
 DB=/var/lib/csh-backend/csh-api/state.db
 LOCK=/run/csh-go-sync.lock
@@ -18,6 +17,8 @@ log() { echo "$(date -Is) $*" >>"$LOG"; }
 
 exec 9>"$LOCK"
 flock -n 9 || exit 0
+INCOMING="$(mktemp -d /tmp/csh-go-incoming.XXXXXX)"
+chmod 700 "$INCOMING"
 
 mkdir -p "$STATE" "$(dirname "$LOG")"
 touch "$LOG"
@@ -41,8 +42,6 @@ if [ -f "$STATE/deployed-sha" ] && [ "$(cat "$STATE/deployed-sha")" = "$SHA" ]; 
   exit 0
 fi
 
-rm -rf "$INCOMING"
-mkdir -p "$INCOMING"
 if ! git -C "$REPO" archive FETCH_HEAD | tar -x -C "$INCOMING"; then
   log "extract failed for $SHA"
   rm -rf "$INCOMING"
@@ -82,7 +81,8 @@ fi
 install -m 644 "$INCOMING/deploy/csh-api.service" /etc/systemd/system/csh-api.service
 install -m 644 "$INCOMING/deploy/csh-stats.service" /etc/systemd/system/csh-stats.service
 if [ -f "$INCOMING/deploy/csh-env-apply" ]; then
-  sed -i 's/$//' "$INCOMING/deploy/csh-env-apply"
+  sed -i 's/
+$//' "$INCOMING/deploy/csh-env-apply"
   install -m 755 "$INCOMING/deploy/csh-env-apply" /usr/local/sbin/csh-env-apply
 fi
 for u in csh-env-apply.path csh-env-apply.service; do
