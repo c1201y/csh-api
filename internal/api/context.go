@@ -19,6 +19,9 @@ type App struct {
 
 	mu        sync.RWMutex
 	statusProbe *statusProbeCache
+
+	softwareMu    sync.Mutex
+	softwareCache *softwareCatalogCache
 }
 
 // statusProbeCache caches the expensive /api/status probes.

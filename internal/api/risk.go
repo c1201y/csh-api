@@ -520,7 +520,7 @@ func riskSurfaceOf(path string) string {
 		return "oss"
 	case "/api/mirror-sign", "/api/registry-sync":
 		return "mirror"
-	case "/api/submit", "/api/feedback", "/api/echocave", "/api/status":
+	case "/api/submit", "/api/feedback", "/api/echocave", "/api/status", "/api/software":
 		return "site"
 	}
 	if strings.HasPrefix(path, "/api/admin/") {

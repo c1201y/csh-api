@@ -60,6 +60,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case c.Path == "/api/status" && c.Method == http.MethodGet:
 		a.handleStatus(c)
+	case c.Path == "/api/software" && (c.Method == http.MethodGet || c.Method == http.MethodHead):
+		a.handleSoftware(c)
 	case c.Path == "/api/ping" && (c.Method == http.MethodGet || c.Method == http.MethodPost):
 		a.handlePing(c)
 	case c.Path == "/api/submit" && c.Method == http.MethodPost:
