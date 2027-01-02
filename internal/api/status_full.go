@@ -386,13 +386,23 @@ func (a *App) statusProbeData() map[string]any {
 	}
 	t0 := time.Now().UnixMilli()
 	var l map[string]any
-	func() {
+	var code int
+	var ghErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
 		defer func() { _ = recover() }()
 		l = a.statusRelayList()
 		if l == nil {
 			l = a.statusOSSList()
 		}
 	}()
+	go func() {
+		defer wg.Done()
+		code, _, ghErr = a.statusDoGet("https://api.github.com/rate_limit", map[string]string{"User-Agent": "csh-status"})
+	}()
+	wg.Wait()
 	data["oss"] = l != nil
 	data["ossProbeMs"] = time.Now().UnixMilli() - t0
 	if l != nil {
@@ -401,8 +411,7 @@ func (a *App) statusProbeData() map[string]any {
 			data["ossFiles"] = len(objs)
 		}
 	}
-	code, _, err := a.statusDoGet("https://api.github.com/rate_limit", map[string]string{"User-Agent": "csh-status"})
-	data["githubApi"] = err == nil && code >= 200 && code < 300
+	data["githubApi"] = ghErr == nil && code >= 200 && code < 300
 
 	a.mu.Lock()
 	a.statusProbe = &statusProbeCache{at: time.Now().UnixMilli(), data: data}

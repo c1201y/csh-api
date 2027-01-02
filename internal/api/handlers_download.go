@@ -675,13 +675,10 @@ func (a *App) handleDlTicket(c *RequestContext) {
 	if !dlDeviceOk(device) {
 		device = ""
 	}
-	ua := dlHeader(c.R, "User-Agent")
-	if len(ua) > 128 {
-		ua = ua[:128]
-	}
 	fp := device
 	if fp == "" {
-		fp = "ip:" + dlIPOf(c) + "|ua:" + ua
+		// 无设备头时只用可信 IP 作为配额桶，避免轮换 UA 绕过每日限额。
+		fp = "ip:" + dlIPOf(c)
 	}
 	fpHash := dlSHA256Hex(fp)[:16]
 
@@ -744,7 +741,7 @@ func (a *App) handleDlTicket(c *RequestContext) {
 			})
 			return
 		}
-		if device != "" {
+		{
 			ipCap := dlIpDailyCapOf(s, dayLimit)
 			if ipCap > 0 {
 				ipHash := dlSHA256Hex("ip:" + dlIPOf(c))[:16]

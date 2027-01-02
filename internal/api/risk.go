@@ -2265,6 +2265,7 @@ func riskIpBanApply(a *App, ip string, opts riskBanOpts, cfg *riskCfg) map[strin
 		live = live[:300]
 	}
 	riskKvSave(a.KV, "lic:banip:idx", map[string]any{"items": live})
+	riskBanIdxInvalidate()
 	riskBanCacheMu.Lock()
 	riskBanCacheRec = rec
 	riskBanCacheAt = now
@@ -2301,6 +2302,7 @@ func riskIpBanClear(a *App, ip string, by string) bool {
 			}
 		}
 		riskKvSave(a.KV, "lic:banip:idx", idx)
+		riskBanIdxInvalidate()
 	}
 	if rec != nil {
 		riskAudit(a, "ip_unban", map[string]any{"ip": ip, "by": by})
@@ -2330,6 +2332,39 @@ func riskIpBanResponse(c *RequestContext, rec map[string]any) {
 	})
 }
 
+var (
+	riskBanIdxMu         sync.Mutex
+	riskBanIdxAt         int64
+	riskBanIdxItemsCache []any
+)
+
+func riskBanIdxCached(a *App) []any {
+	if a == nil || a.KV == nil {
+		return nil
+	}
+	now := riskNow()
+	riskBanIdxMu.Lock()
+	if riskBanIdxAt > 0 && now-riskBanIdxAt < 2000 {
+		items := riskBanIdxItemsCache
+		riskBanIdxMu.Unlock()
+		return items
+	}
+	riskBanIdxMu.Unlock()
+	items := riskSlice(riskKvJson(a.KV, "lic:banip:idx")["items"])
+	riskBanIdxMu.Lock()
+	riskBanIdxAt = now
+	riskBanIdxItemsCache = items
+	riskBanIdxMu.Unlock()
+	return items
+}
+
+func riskBanIdxInvalidate() {
+	riskBanIdxMu.Lock()
+	riskBanIdxAt = 0
+	riskBanIdxItemsCache = nil
+	riskBanIdxMu.Unlock()
+}
+
 func riskIpGuard(c *RequestContext, info map[string]any, signals map[string]string, cfg *riskCfg) bool {
 	ip := c.IP
 	if ip == "" || ip == "unknown" || riskIpAllowlisted(ip, cfg.Allow) {
@@ -2338,7 +2373,7 @@ func riskIpGuard(c *RequestContext, info map[string]any, signals map[string]stri
 	// Subnet ban check from index.
 	if a := c.App; a.KV != nil {
 		cidr := riskSubnetOf(ip)
-		for _, v := range riskSlice(riskKvJson(a.KV, "lic:banip:idx")["items"]) {
+		for _, v := range riskBanIdxCached(a) {
 			m := riskMap(v)
 			if m == nil || riskStr(m["ip"]) != cidr {
 				continue
