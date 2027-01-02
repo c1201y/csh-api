@@ -31,8 +31,15 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	c := NewRequestContext(w, r, a)
 
-	// License activation is handled before all other routes.
+	// License activation bypasses the full business middleware, but must still
+	// respect IP/subnet bans so banned sources cannot probe/brute-force codes.
 	if c.Path == "/api/license/activate" {
+		if a.KV != nil {
+			S := riskSettingsOf(a)
+			if riskIpGuard(c, map[string]any{}, nil, riskAutoBanCfg(a, S)) {
+				return
+			}
+		}
 		a.handleLicenseActivate(c)
 		return
 	}

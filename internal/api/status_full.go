@@ -38,6 +38,10 @@ var (
 		"oss":       {},
 		"githubApi": {},
 	}
+	statusAuxMu       sync.Mutex
+	statusHistCache   struct{ at int64; days int; data map[string]any }
+	statusActCache    struct{ at int64; days int; data map[string]any }
+	statusRelayCache  struct{ at int64; val any }
 )
 
 type statusHitBucket struct {
@@ -495,8 +499,15 @@ func (a *App) healthHistory(days int) map[string]any {
 	if n > 120 {
 		n = 120
 	}
-	out := map[string]any{}
 	now := time.Now().UnixMilli()
+	statusAuxMu.Lock()
+	if statusHistCache.at > 0 && statusHistCache.days == n && now-statusHistCache.at < 30000 {
+		data := statusHistCache.data
+		statusAuxMu.Unlock()
+		return data
+	}
+	statusAuxMu.Unlock()
+	out := map[string]any{}
 	for i := 0; i < n; i++ {
 		day := statusDayKey(now - int64(i)*86400000)
 		rec := a.statusKvJSON("gate:day:" + day)
@@ -506,6 +517,13 @@ func (a *App) healthHistory(days int) map[string]any {
 			}
 		}
 	}
+	statusAuxMu.Lock()
+	statusHistCache = struct {
+		at   int64
+		days int
+		data map[string]any
+	}{now, n, out}
+	statusAuxMu.Unlock()
 	return out
 }
 
@@ -517,7 +535,15 @@ func (a *App) healthBusinessDays(days int) map[string]any {
 	if n > 120 {
 		n = 120
 	}
-	cutoff := statusDayKey(time.Now().UnixMilli() - int64(n-1)*86400000)
+	now := time.Now().UnixMilli()
+	statusAuxMu.Lock()
+	if statusActCache.at > 0 && statusActCache.days == n && now-statusActCache.at < 30000 {
+		data := statusActCache.data
+		statusAuxMu.Unlock()
+		return data
+	}
+	statusAuxMu.Unlock()
+	cutoff := statusDayKey(now - int64(n-1)*86400000)
 	msgsKeys, _ := a.KV.List("gate:ms:")
 	dlKeys, _ := a.KV.List("gate:sg:")
 	out := map[string]any{}
@@ -553,6 +579,13 @@ func (a *App) healthBusinessDays(days int) map[string]any {
 			put(day, "bytes", annInt64(rec["bytes"]))
 		}
 	}
+	statusAuxMu.Lock()
+	statusActCache = struct {
+		at   int64
+		days int
+		data map[string]any
+	}{now, n, out}
+	statusAuxMu.Unlock()
 	return out
 }
 
@@ -633,6 +666,20 @@ func (a *App) statusDlModeWanted() string {
 }
 
 func (a *App) statusRelayProbeStatus() any {
+	now := time.Now().UnixMilli()
+	statusAuxMu.Lock()
+	if statusRelayCache.at > 0 && now-statusRelayCache.at < 15000 {
+		v := statusRelayCache.val
+		statusAuxMu.Unlock()
+		return v
+	}
+	statusAuxMu.Unlock()
+	var result any
+	defer func() {
+		statusAuxMu.Lock()
+		statusRelayCache = struct{ at int64; val any }{now, result}
+		statusAuxMu.Unlock()
+	}()
 	host := strings.TrimSpace(a.Cfg.Get("RELAY_HOST", ""))
 	token := strings.TrimSpace(a.Cfg.Get("RELAY_TOKEN", ""))
 	if host == "" || token == "" {
@@ -646,9 +693,11 @@ func (a *App) statusRelayProbeStatus() any {
 	rawURL := scheme + "://" + host + ":" + strconv.Itoa(port) + "/?list&max-keys=1"
 	code, _, err := a.statusDoGet(rawURL, map[string]string{"X-Api-Key": token})
 	if err != nil {
-		return 0
+		result = 0
+		return result
 	}
-	return code
+	result = code
+	return result
 }
 
 // ---------------------------------------------------------------------------
