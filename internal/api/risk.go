@@ -51,7 +51,12 @@ func riskSettingsOf(a *App) map[string]any {
 		if rec := riskKvGet(a.KV, "cfg:settings"); rec != nil {
 			if v, ok := rec["v"].(map[string]any); ok {
 				for k, val := range v {
-					S[k] = val
+					if _, known := settingMeta[k]; !known {
+						continue
+					}
+					if cv, msg := riskSettingCoerce(k, val); msg == "" {
+						S[k] = cv
+					}
 				}
 			}
 		}
@@ -83,6 +88,22 @@ func riskSettingsOf(a *App) map[string]any {
 		}
 		if v := a.Cfg.Get(key, ""); v != "" {
 			S[key] = v
+		}
+	}
+	for k, val := range S {
+		if _, known := settingMeta[k]; !known {
+			continue
+		}
+		if cv, msg := riskSettingCoerce(k, val); msg == "" {
+			S[k] = cv
+		}
+	}
+	for _, key := range riskSettingKeys {
+		if _, ok := S[key]; ok {
+			continue
+		}
+		if dv, ok := settingDefaults[key]; ok {
+			S[key] = dv
 		}
 	}
 	riskSettingsData = S
@@ -378,15 +399,15 @@ var (
 var riskWeights = map[string]int{
 	"probe_path": 35, "ssh_brute": 32, "banned_hit": 30, "scanner_ua": 25,
 	"rate_limited": 25, "auth_brute": 25, "dl_probe": 25, "mirror_path": 25,
-	"sensitive_query": 22, "oss_auth_fail": 22, "bad_device_id": 20,
-	"bad_method": 20, "path_sweep": 20, "oss_list_abuse": 20, "dl_sign_fail": 18,
-	"crawl_sweep": 15, "header_abuse": 15, "burst": 12, "multi_probe": 12,
-	"headless_ua": 12, "oss_burst": 15, "dl_range_abuse": 15, "ssh_invalid_user": 14,
-	"ssh_root_attempt": 14, "ssh_sudo_fail": 14, "oss_delete": 14, "mirror_repo_probe": 12,
-	"combo": 10, "repeat_offender": 10, "script_ua": 10, "dl_hotlink": 8,
-	"ssh_accepted": 8, "missing_device": 8, "bot_ua": 8, "err4xx": 8,
-	"oss_list": 4, "site_drop": 20, "site_critical": 60,
-	"ml_anomaly": 10, "ml_high": 18, "ml_repeat": 12,
+	"sensitive_query": 22, "oss_auth_fail": 22, "bad_device_id": 20, "bad_method": 20,
+	"path_sweep": 20, "oss_list_abuse": 20, "dl_sign_fail": 18, "crawl_sweep": 15,
+	"header_abuse": 15, "burst": 12, "multi_probe": 12, "headless_ua": 12,
+	"oss_burst": 15, "dl_range_abuse": 15, "ssh_invalid_user": 14, "ssh_root_attempt": 14,
+	"ssh_sudo_fail": 14, "oss_delete": 14, "mirror_repo_probe": 12, "combo": 10,
+	"repeat_offender": 10, "script_ua": 10, "dl_hotlink": 8, "ssh_accepted": 8,
+	"missing_device": 8, "bot_ua": 8, "err4xx": 8, "oss_list": 4,
+	"site_drop": 20, "site_critical": 60, "ml_anomaly": 10, "ml_high": 18,
+	"ml_repeat": 12,
 }
 
 var riskSignalCaps = map[string]int{
@@ -403,21 +424,27 @@ var riskSignalCaps = map[string]int{
 }
 
 var riskLabels = map[string]string{
-	"probe_path": "敏感路径探测", "ssh_brute": "SSH 暴力破解", "banned_hit": "命中封禁",
-	"scanner_ua": "扫描器 UA", "rate_limited": "请求限流", "auth_brute": "后台登录爆破",
-	"dl_probe": "下载探测", "mirror_path": "镜像内部路径", "sensitive_query": "敏感查询参数",
-	"oss_auth_fail": "OSS 鉴权失败", "bad_device_id": "设备码格式错误", "bad_method": "异常请求方法",
-	"path_sweep": "路径扫描", "oss_list_abuse": "对象列举滥用", "dl_sign_fail": "下载签名失败",
-	"crawl_sweep": "爬虫式遍历", "header_abuse": "请求头异常", "burst": "请求突发",
-	"multi_probe": "多路径探测", "headless_ua": "无头浏览器", "oss_burst": "OSS 突发",
-	"dl_range_abuse": "多线程分段下载", "ssh_invalid_user": "SSH 非法用户", "ssh_root_attempt": "SSH root 尝试",
-	"ssh_sudo_fail": "SSH sudo 失败", "oss_delete": "OSS 删除操作", "mirror_repo_probe": "镜像仓库探测",
-	"combo": "组合攻击", "repeat_offender": "重复违规", "script_ua": "脚本 UA",
-	"dl_hotlink": "下载盗链", "ssh_accepted": "SSH 登录成功", "missing_device": "缺少设备码",
-	"bot_ua": "机器人 UA", "err4xx": "错误响应", "oss_list": "对象列举",
-	"site_drop": "站点丢包", "site_critical": "敏感凭据路径",
-	"ml_anomaly": "模型异常", "ml_high": "模型高风险", "ml_repeat": "模型重复命中",
-	"honeypot_hits": "蜜罐命中",
+	"probe_path": "探测敏感路径", "banned_hit": "封禁后继续请求",
+	"scanner_ua": "扫描器特征 UA", "rate_limited": "触发设备限流",
+	"sensitive_query": "注入/越权参数", "bad_device_id": "伪造/非法设备码",
+	"bad_method": "异常请求方法", "path_sweep": "多路径扫描",
+	"crawl_sweep": "多路径爬取", "header_abuse": "请求头异常",
+	"burst": "短时高频突发", "multi_probe": "多路径探测",
+	"headless_ua": "无头浏览器 UA", "combo": "多类信号组合",
+	"repeat_offender": "历史风险重现", "script_ua": "脚本/命令行 UA",
+	"missing_device": "敏感接口缺少设备码", "bot_ua": "爬虫/采集 UA",
+	"err4xx": "连续 4xx 错误", "auth_brute": "后台登录爆破",
+	"ssh_brute": "SSH 密码爆破", "ssh_invalid_user": "SSH 探测非法用户",
+	"ssh_root_attempt": "SSH 尝试 root 登录", "ssh_sudo_fail": "SSH 提权失败",
+	"ssh_accepted": "SSH 登录成功", "oss_auth_fail": "OSS 鉴权失败",
+	"oss_list_abuse": "OSS 高频列举", "oss_burst": "OSS 请求洪峰",
+	"oss_delete": "OSS 删除操作", "oss_list": "OSS 列举操作",
+	"dl_probe": "下载接口探测", "dl_sign_fail": "下载签名校验失败",
+	"dl_range_abuse": "异常 Range 请求", "dl_hotlink": "下载外链盗用",
+	"mirror_path": "镜像路径穿越", "mirror_repo_probe": "镜像仓库探测",
+	"site_drop": "站点异常断连", "site_critical": "凭据/密钥文件探测",
+	"ml_anomaly": "模型判定异常请求", "ml_high": "模型高置信异常",
+	"ml_repeat": "模型高置信重复",
 }
 
 var riskAutobanStrong = []string{
@@ -1041,63 +1068,87 @@ func riskSummary(rec map[string]any, a *App) map[string]any {
 	}
 }
 
-func riskReasons(rec map[string]any, compact bool) []any {
-	type row struct {
-		key string
-		n, w int
-	}
-	rows := []row{}
-	for k, v := range riskMap(rec["r"]) {
-		m := riskMap(v)
-		if m == nil {
+func riskReasonRows(rec map[string]any, field string) []map[string]any {
+	rows := []map[string]any{}
+	for k, v := range riskMap(rec[field]) {
+		w, ok := riskWeights[k]
+		if !ok || w == 0 {
 			continue
 		}
-		rows = append(rows, row{k, riskInt(m["n"], 0), riskInt(m["w"], 0)})
+		var n int
+		var last int64
+		var ex string
+		if m := riskMap(v); m != nil {
+			n = riskInt(m["n"], 1)
+			last = int64(riskNum(m["last"], 0))
+			ex = riskStr(m["ex"])
+		} else {
+			n = riskInt(v, 1)
+		}
+		if n < 1 {
+			n = 1
+		}
+		if len(ex) > 80 {
+			ex = ex[:80]
+		}
+		label := riskLabels[k]
+		if label == "" {
+			label = k
+		}
+		rows = append(rows, map[string]any{"key": k, "label": label, "n": n, "w": w, "last": last, "ex": ex})
 	}
 	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].w != rows[j].w {
-			return rows[i].w > rows[j].w
+		wi, wj := riskInt(rows[i]["w"], 0), riskInt(rows[j]["w"], 0)
+		if wi != wj {
+			return wi > wj
 		}
-		return rows[i].n > rows[j].n
+		ni, nj := riskInt(rows[i]["n"], 0), riskInt(rows[j]["n"], 0)
+		if ni != nj {
+			return ni > nj
+		}
+		return riskStr(rows[i]["key"]) < riskStr(rows[j]["key"])
 	})
+	return rows
+}
+
+func riskReasons(rec map[string]any, compact bool) []any {
 	out := []any{}
-	for _, r := range rows {
+	for _, r := range riskReasonRows(rec, "r") {
 		if compact {
-			out = append(out, []any{r.key, r.n})
-		} else {
-			m := map[string]any{"key": r.key, "label": riskLabels[r.key], "n": r.n, "w": r.w}
-			if v := riskMap(riskMap(rec["r"])[r.key]); v != nil {
-				if last := riskNum(v["last"], 0); last > 0 {
-					m["last"] = int64(last)
-				}
-				if ex := riskStr(v["ex"]); ex != "" {
-					m["ex"] = ex
-				}
-			}
-			out = append(out, m)
+			out = append(out, []any{r["key"], r["n"]})
+			continue
 		}
+		m := map[string]any{"key": r["key"], "label": r["label"], "n": r["n"], "w": r["w"]}
+		if last := int64(riskNum(r["last"], 0)); last > 0 {
+			m["last"] = last
+		}
+		if ex := riskStr(r["ex"]); ex != "" {
+			m["ex"] = ex
+		}
+		out = append(out, m)
 	}
 	return out
 }
 
 func riskHistReasons(rec map[string]any, compact bool) []any {
-	type row struct{ key string; n int }
-	rows := []row{}
-	for k, v := range riskMap(rec["hb"]) {
-		m := riskMap(v)
-		if m == nil {
+	src := rec
+	if riskMap(rec["hb"]) == nil && riskMap(rec["hr"]) != nil {
+		src = map[string]any{"hb": rec["hr"]}
+	}
+	out := []any{}
+	for _, r := range riskReasonRows(src, "hb") {
+		if compact {
+			out = append(out, []any{r["key"], r["n"]})
 			continue
 		}
-		rows = append(rows, row{k, riskInt(m["n"], 0)})
-	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].n > rows[j].n })
-	out := []any{}
-	for _, r := range rows {
-		if compact {
-			out = append(out, []any{r.key, r.n})
-		} else {
-			out = append(out, map[string]any{"key": r.key, "label": riskLabels[r.key], "n": r.n})
+		m := map[string]any{"key": r["key"], "label": r["label"], "n": r["n"], "w": r["w"]}
+		if last := int64(riskNum(r["last"], 0)); last > 0 {
+			m["last"] = last
 		}
+		if ex := riskStr(r["ex"]); ex != "" {
+			m["ex"] = ex
+		}
+		out = append(out, m)
 	}
 	return out
 }
@@ -1770,20 +1821,126 @@ func riskMlRequestEvent(c *RequestContext) map[string]any {
 // Crawler verification
 // ============================================================================
 
-var crawlerEngineRe = regexp.MustCompile(`(?i)googlebot|bingbot|baiduspider|yisouspider|sogou|so.com|360spider|duckduckbot|facebookexternalhit|twitterbot|slurp|applebot|yandexbot|petalbot`)
+// UA 模式与 Node 版 crawler-guard.js 的 CRAWLER_UA_PATTERNS 保持一致（有序，首个命中生效）。
+var crawlerUAPatterns = []struct {
+	engine string
+	re     *regexp.Regexp
+}{
+	{"googlebot", regexp.MustCompile(`(?i)Googlebot|Google-InspectionTool|Storebot-Google|GoogleOther`)},
+	{"bingbot", regexp.MustCompile(`(?i)bingbot|BingPreview|adidxbot`)},
+	{"applebot", regexp.MustCompile(`(?i)Applebot`)},
+	{"baiduspider", regexp.MustCompile(`(?i)Baiduspider`)},
+	{"yandexbot", regexp.MustCompile(`(?i)YandexBot|YandexImages|YandexVideo|YandexAccessibilityBot`)},
+	{"sogou", regexp.MustCompile(`(?i)Sogou (web|inst|news) spider|SogouSpider`)},
+	{"360spider", regexp.MustCompile(`(?i)360Spider|HaosouSpider`)},
+	{"bytespider", regexp.MustCompile(`(?i)Bytespider`)},
+	{"duckduckbot", regexp.MustCompile(`(?i)DuckDuckBot`)},
+}
 
 func riskCrawlerEngineOfUa(ua string) string {
-	m := crawlerEngineRe.FindString(ua)
-	if m == "" {
+	for _, rule := range crawlerUAPatterns {
+		if rule.re.MatchString(ua) {
+			return rule.engine
+		}
+	}
+	return ""
+}
+
+var riskCrawlerRangesCache struct {
+	sync.Mutex
+	at   int64
+	sets map[string][]*net.IPNet
+}
+
+func riskCrawlerRangesInvalidate() {
+	riskCrawlerRangesCache.Lock()
+	riskCrawlerRangesCache.sets = nil
+	riskCrawlerRangesCache.at = 0
+	riskCrawlerRangesCache.Unlock()
+}
+
+func riskCrawlerBuildSets(raw map[string]any) map[string][]*net.IPNet {
+	sets := map[string][]*net.IPNet{}
+	for eng, v := range raw {
+		m := riskMap(v)
+		if m == nil {
+			continue
+		}
+		list := sets[eng]
+		for _, fam := range []string{"v4", "v6"} {
+			for _, item := range riskSlice(m[fam]) {
+				cidr := strings.TrimSpace(riskStr(item))
+				if cidr == "" {
+					continue
+				}
+				if _, ipnet, err := net.ParseCIDR(cidr); err == nil && ipnet != nil {
+					list = append(list, ipnet)
+				}
+			}
+		}
+		sets[eng] = list
+	}
+	return sets
+}
+
+// riskCrawlerRangesSets：内置段 + KV lic:crawler:ranges（kv 覆盖同名引擎），10 分钟缓存。
+func riskCrawlerRangesSets(a *App) map[string][]*net.IPNet {
+	now := riskNow()
+	riskCrawlerRangesCache.Lock()
+	if riskCrawlerRangesCache.sets != nil && now-riskCrawlerRangesCache.at < 10*60*1000 {
+		sets := riskCrawlerRangesCache.sets
+		riskCrawlerRangesCache.Unlock()
+		return sets
+	}
+	riskCrawlerRangesCache.Unlock()
+
+	bundled := riskBundledCrawlerRangesDoc()
+	if a != nil && a.KV != nil {
+		if doc := riskKvJson(a.KV, "lic:crawler:ranges"); doc != nil {
+			if extra := riskMap(doc["ranges"]); extra != nil {
+				for eng, v := range extra {
+					bundled[eng] = v
+				}
+			}
+		}
+	}
+	sets := riskCrawlerBuildSets(bundled)
+	riskCrawlerRangesCache.Lock()
+	riskCrawlerRangesCache.sets = sets
+	riskCrawlerRangesCache.at = now
+	riskCrawlerRangesCache.Unlock()
+	return sets
+}
+
+// riskCrawlerStaticEngine 与 Node 版 crawlerStaticEngine 对齐：UA 对应引擎且来源 IP 命中官方段。
+func riskCrawlerStaticEngine(a *App, ip, ua string) string {
+	engine := riskCrawlerEngineOfUa(ua)
+	if engine == "" {
 		return ""
 	}
-	return strings.ToLower(m)
+	list := riskCrawlerRangesSets(a)[engine]
+	if len(list) == 0 {
+		return ""
+	}
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return ""
+	}
+	for _, ipnet := range list {
+		if ipnet.Contains(parsed) {
+			return engine
+		}
+	}
+	return ""
 }
 
 func riskCrawlerVerified(a *App, ip, ua string) string {
 	engine := riskCrawlerEngineOfUa(ua)
 	if engine == "" || ip == "" || ip == "unknown" {
 		return ""
+	}
+	if riskCrawlerStaticEngine(a, ip, ua) != "" {
+		return engine
 	}
 	if a.KV == nil {
 		return ""
@@ -1810,6 +1967,32 @@ func riskCrawlerVerifiedPut(a *App, ip, engine string, verified bool, by string)
 	})
 }
 
+func riskAuditItems(kv riskKvStore, limit int) []any {
+	out := []any{}
+	if kv == nil || limit <= 0 {
+		return out
+	}
+	if arr, ok := riskKvAny(kv, "cfg:audit").([]any); ok {
+		for i, v := range arr {
+			if i >= limit {
+				break
+			}
+			out = append(out, v)
+		}
+		return out
+	}
+	if doc := riskKvJson(kv, "cfg:audit"); doc != nil {
+		items := riskSlice(doc["items"])
+		for i, v := range items {
+			if i >= limit {
+				break
+			}
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func riskAudit(a *App, action string, detail any) {
 	if a.KV == nil {
 		return
@@ -1823,16 +2006,12 @@ func riskAudit(a *App, action string, detail any) {
 	}
 	unlock := lockKVKey("cfg:audit")
 	defer unlock()
-	doc := riskKvJson(a.KV, "cfg:audit")
-	items := []any{}
-	if doc != nil {
-		items = riskSlice(doc["items"])
-	}
+	items := riskAuditItems(a.KV, 300)
 	items = append([]any{item}, items...)
 	if len(items) > 300 {
 		items = items[:300]
 	}
-	riskKvSave(a.KV, "cfg:audit", map[string]any{"items": items})
+	riskKvSave(a.KV, "cfg:audit", items)
 }
 
 // ============================================================================
@@ -2273,8 +2452,85 @@ var riskRepWeights = map[string]int{
 	"sshaccept": 10, "ml": 15, "ban": 10, "subnet": 20, "report": 3,
 }
 
+const riskRepKeepMs = int64(30 * 86400000)
+const riskRepHalfMs = float64(24 * 3600000)
+const riskRepMax = 400.0
+
+func riskRepDecay(score float64, dtMs int64) float64 {
+	if score <= 0 {
+		return 0
+	}
+	if dtMs < 0 {
+		dtMs = 0
+	}
+	return score * math.Pow(0.5, float64(dtMs)/riskRepHalfMs)
+}
+
+func riskRepIndexPut(a *App, hash string, rec map[string]any, now int64) {
+	unlockIdx := lockKVKey("lic:risk:rep:idx")
+	defer unlockIdx()
+	idx := riskKvJson(a.KV, "lic:risk:rep:idx")
+	keep := []any{}
+	if idx != nil {
+		for _, v := range riskSlice(idx["items"]) {
+			m := riskMap(v)
+			if m == nil {
+				continue
+			}
+			if int64(riskNum(m["at"], 0)) > now-riskRepKeepMs {
+				keep = append(keep, m)
+			}
+		}
+	}
+	kinds := map[string]any{}
+	count := 0
+	for k, v := range riskMap(rec["kinds"]) {
+		if count >= 6 {
+			break
+		}
+		kinds[k] = v
+		count++
+	}
+	item := map[string]any{
+		"h": hash, "ip": riskStr(rec["ip"]), "s": riskNum(rec["s"], 0), "at": int64(riskNum(rec["at"], 0)),
+		"n": riskInt(rec["n"], 0), "lv": riskRepLevel(riskNum(rec["s"], 0)), "k": kinds,
+	}
+	replaced := false
+	for i, v := range keep {
+		m := riskMap(v)
+		if m == nil {
+			continue
+		}
+		if riskStr(m["h"]) == hash || riskStr(m["ip"]) == riskStr(rec["ip"]) {
+			keep[i] = item
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		keep = append([]any{item}, keep...)
+	}
+	sort.SliceStable(keep, func(i, j int) bool {
+		return riskNum(riskMap(keep[i])["s"], 0) > riskNum(riskMap(keep[j])["s"], 0)
+	})
+	if len(keep) > 500 {
+		keep = keep[:500]
+	}
+	riskKvSave(a.KV, "lic:risk:rep:idx", map[string]any{"at": now, "items": keep})
+}
+
 func riskRepAdd(a *App, ip string, weight int, kind string) {
 	if a.KV == nil || ip == "" || ip == "unknown" || riskInPrivateNet(ip) {
+		return
+	}
+	w := float64(weight)
+	if w < 0 {
+		w = 0
+	}
+	if w > 100 {
+		w = 100
+	}
+	if w == 0 {
 		return
 	}
 	now := riskNow()
@@ -2286,46 +2542,33 @@ func riskRepAdd(a *App, ip string, weight int, kind string) {
 	base := 0.0
 	kinds := map[string]any{}
 	n := 0
+	prevScore := 0.0
 	if rec != nil {
-		base = riskNum(rec["s"], 0) * math.Pow(0.5, float64(now-int64(riskNum(rec["at"], float64(now))))/float64(24*3600000))
+		prevScore = riskNum(rec["s"], 0)
+		base = riskRepDecay(prevScore, now-int64(riskNum(rec["at"], float64(now))))
 		for k, v := range riskMap(rec["kinds"]) {
 			kinds[k] = v
 		}
 		n = riskInt(rec["n"], 0)
 	}
-	base = math.Min(400, base+float64(weight))
-	base = math.Round(base*10) / 10
-	kinds[kind] = riskInt(kinds[kind], 0) + 1
+	s := math.Round(math.Min(riskRepMax, base+w)*10) / 10
+	k := riskStr(kind)
+	if k == "" {
+		k = "event"
+	}
+	if len(k) > 12 {
+		k = k[:12]
+	}
+	kn := riskInt(kinds[k], 0) + 1
+	if kn > 9999 {
+		kn = 9999
+	}
+	kinds[k] = kn
 	n++
-	rec = map[string]any{"ip": ip, "s": base, "at": now, "kinds": kinds, "n": n, "_exp": now + 30*86400000}
-	riskKvSave(a.KV, key, rec)
-	if n <= 3 || n%5 == 0 || (base >= 30 && base-float64(weight) < 30) || (base >= 60 && base-float64(weight) < 60) {
-		unlockIdx := lockKVKey("lic:risk:rep:idx")
-		defer unlockIdx()
-		idx := riskKvJson(a.KV, "lic:risk:rep:idx")
-		items := []any{}
-		if idx != nil {
-			items = riskSlice(idx["items"])
-		}
-		found := false
-		for _, v := range items {
-			m := riskMap(v)
-			if m != nil && riskStr(m["ip"]) == ip {
-				m["score"] = base
-				m["at"] = now
-				m["n"] = n
-				m["kinds"] = kinds
-				found = true
-				break
-			}
-		}
-		if !found {
-			items = append([]any{map[string]any{"ip": ip, "score": base, "at": now, "n": n, "kinds": kinds, "h": hash}}, items...)
-		}
-		if len(items) > 500 {
-			items = items[:500]
-		}
-		riskKvSave(a.KV, "lic:risk:rep:idx", map[string]any{"items": items})
+	newRec := map[string]any{"ip": ip, "s": s, "at": now, "n": n, "kinds": kinds, "_exp": now + riskRepKeepMs}
+	riskKvSave(a.KV, key, newRec)
+	if n <= 3 || n%5 == 0 || (prevScore < 30 && s >= 30) || (prevScore < 60 && s >= 60) {
+		riskRepIndexPut(a, hash, newRec, now)
 	}
 }
 

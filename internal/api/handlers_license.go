@@ -162,7 +162,14 @@ func riskNum(v any, fallback float64) float64 {
 		f, _ := n.Float64()
 		return f
 	case string:
-		f, _ := strconv.ParseFloat(n, 64)
+		text := strings.TrimSpace(n)
+		if text == "" {
+			return fallback
+		}
+		f, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			return fallback
+		}
 		return f
 	}
 	return fallback

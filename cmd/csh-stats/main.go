@@ -2,7 +2,7 @@
 // It is interface-identical to the original Node stats/server.mjs:
 //   GET  /api/hit?host=&page=&_=    count a PV and return {pv,uv,online}
 //   GET  /api/stats                 read-only stats
-//   GET  /api/gh/<path>             GitHub API proxy with server-side token
+//   GET  /api/gh/repos/<owner>/<repo>[/releases[/<id>]]  GitHub API proxy (restricted, server-side token)
 //   GET  /                          read-only dashboard
 //   GET  /healthz                   health check
 package main
@@ -34,6 +34,10 @@ import (
 const (
 	v1 = 1
 )
+
+// 仅允许前端实际使用的 GitHub API 路径，防止服务端令牌被用于任意 GitHub GET 接口
+// （如 /user、/search、其它仓库内容、rate_limit 探测）。
+var ghProxyPathRe = regexp.MustCompile(`^repos/[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+(?:/releases(?:/[0-9]+)?)?$`)
 
 type visitor struct {
 	First int64 `json:"first"`
@@ -351,7 +355,7 @@ func (s *statsServer) saveNow() {
 
 func (s *statsServer) proxyGithub(w http.ResponseWriter, r *http.Request, u *url.URL) {
 	rest := strings.TrimPrefix(u.Path, "/api/gh/")
-	if rest == "" || strings.Contains(rest, "..") || !regexp.MustCompile(`^[A-Za-z0-9._~\-/]+$`).MatchString(rest) {
+	if rest == "" || strings.Contains(rest, "..") || !ghProxyPathRe.MatchString(rest) {
 		s.sendJSON(w, r, 400, errBody("invalid github api path"), nil)
 		return
 	}

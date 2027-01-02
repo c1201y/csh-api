@@ -5,7 +5,6 @@ package api
 // App, so registry ops are implemented directly against App.KV.
 
 import (
-	"runtime"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -299,7 +298,7 @@ func (a *App) statusRelayList() map[string]any {
 		scheme = "http"
 	}
 	port := a.Cfg.Int("RELAY_PORT", 8091)
-	rawURL := scheme + "://" + host + ":" + strconv.Itoa(port) + "/?list&max-keys=1"
+	rawURL := scheme + "://" + host + ":" + strconv.Itoa(port) + "/?list"
 	code, body, err := a.statusDoGet(rawURL, map[string]string{"X-Api-Key": token})
 	if err != nil || code < 200 || code >= 300 {
 		return nil
@@ -664,16 +663,11 @@ func (a *App) handleAdminRuntime(c *RequestContext) {
 	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
 		return
 	}
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	admJson(c.W, http.StatusOK, map[string]any{
-		"ok": true,
-		"heapAllocMB":  float64(ms.HeapAlloc) / 1048576,
-		"heapSysMB":    float64(ms.HeapSys) / 1048576,
-		"heapObjects":  ms.HeapObjects,
-		"numGoroutine": runtime.NumGoroutine(),
-		"largeBodyGateCap": cap(LargeBodyGate),
-	}, nil)
+	out := map[string]any{"ok": true}
+	for k, v := range runtimeMetricFields() {
+		out[k] = v
+	}
+	admJson(c.W, http.StatusOK, out, nil)
 }
 
 func (a *App) handleStatus(c *RequestContext) {

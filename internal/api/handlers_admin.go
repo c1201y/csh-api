@@ -357,11 +357,19 @@ func riskCodeIndex(a *App) (map[string]any, []any) {
 	idx := map[string]any{}
 	items := []any{}
 	if a.KV != nil {
-		if r := riskKvJson(a.KV, "lic:c:idx"); r != nil {
-			idx = r
-			items = riskSlice(r["items"])
-			if items == nil {
-				items = riskSlice(r["list"])
+		if raw, ok := a.KV.Get("lic:c:idx"); ok {
+			txt := strings.TrimSpace(raw)
+			if strings.HasPrefix(txt, "[") {
+				// Node 版 admIndexSave 存的是数组；Go 旧实现按 {items:...} 读取会得到空列表。
+				if err := json.Unmarshal([]byte(txt), &items); err != nil {
+					items = []any{}
+				}
+			} else if r := riskKvJson(a.KV, "lic:c:idx"); r != nil {
+				idx = r
+				items = riskSlice(r["items"])
+				if items == nil {
+					items = riskSlice(r["list"])
+				}
 			}
 		}
 	}
@@ -389,7 +397,7 @@ func (a *App) handleAdminCodes(c *RequestContext) {
 	}
 	want := int(math.Min(50, math.Max(1, math.Floor(riskNum(body["count"], 1)))))
 	note := riskCleanText(riskStr(body["note"]), 60)
-	idx, items := riskCodeIndex(a)
+	_, items := riskCodeIndex(a)
 	seq := 0
 	if r := riskKvJson(a.KV, "lic:seq"); r != nil {
 		seq = riskInt(r["n"], 0)
@@ -421,8 +429,7 @@ func (a *App) handleAdminCodes(c *RequestContext) {
 	if len(items) > 200 {
 		items = items[:200]
 	}
-	idx["items"] = items
-	riskKvSave(a.KV, "lic:c:idx", idx)
+	riskKvSave(a.KV, "lic:c:idx", items)
 	riskKvSave(a.KV, "lic:seq", map[string]any{"n": seq})
 	riskAudit(a, "code-issue", map[string]any{"count": len(created), "note": note})
 	admJson(c.W, http.StatusOK, map[string]any{"ok": true, "note": note, "codes": created}, nil)
@@ -450,7 +457,7 @@ func (a *App) handleAdminCodeRevoke(c *RequestContext) {
 			revoked = 0
 		}
 	}
-	idx, items := riskCodeIndex(a)
+	_, items := riskCodeIndex(a)
 	var hit map[string]any
 	for _, item := range items {
 		if m := riskMap(item); m != nil && riskInt(m["s"], 0) == serial {
@@ -467,8 +474,7 @@ func (a *App) handleAdminCodeRevoke(c *RequestContext) {
 		return
 	}
 	hit["r"] = revoked
-	idx["items"] = items
-	riskKvSave(a.KV, "lic:c:idx", idx)
+	riskKvSave(a.KV, "lic:c:idx", items)
 	act := "code-revoke"
 	if revoked == 0 {
 		act = "code-restore"
@@ -487,7 +493,7 @@ func riskBackfillDevices(a *App) bool {
 	}
 	now := riskNow()
 	if bm := riskKvJson(a.KV, "lic:dev:backfill"); bm != nil && bm["_exp"] != nil && riskAlive(bm, now) {
-		return false
+		return true
 	}
 	items := riskDevIdxLoad(a.KV)
 	existing := map[string]bool{}
@@ -562,14 +568,14 @@ func (a *App) handleAdminDevices(c *RequestContext) {
 		}
 		row["at"] = ts
 		row["online"] = int64(riskNum(live[device], 0)) > 0 && now-int64(riskNum(live[device], 0)) <= 300000
-		row["seen"] = ts
+		row["seen"] = int64(riskNum(live[device], 0))
 		if r := riskByDev[device]; r != nil {
 			score := riskCombinedFresh(r, now)
 			row["risk"] = map[string]any{
-				"s": score, "level": riskLevelOf(score), "ls": riskInt(r["s"], 0),
+				"s": score, "level": riskLevelOf(score), "ls": riskFreshScore(r, now),
 				"at": int64(riskNum(r["at"], 0)), "hits": riskInt(r["h"], 0),
-				"hs": riskInt(r["hs"], 0), "hat": int64(riskNum(r["hat"], 0)),
-				"reasons": riskReasons(r, true), "histReasons": riskHistReasons(r, true),
+				"hs": riskHistFresh(r, now), "hat": int64(riskNum(r["hat"], 0)),
+				"reasons": riskReasons(r, false), "histReasons": riskHistReasons(r, false),
 			}
 		}
 		rows = append(rows, row)
@@ -707,6 +713,39 @@ func (a *App) handleAdminUnban(c *RequestContext) {
 // 7.11 IP bans / 7.12 IP ban / 7.13 IP unban
 // ---------------------------------------------------------------------------
 
+func riskSurfacePolicy(on bool, hits, min int, mode string) map[string]any {
+	if mode != "high" && mode != "record" {
+		mode = "normal"
+	}
+	outOn := on
+	if mode == "high" {
+		outOn = true
+	} else if mode == "record" {
+		outOn = false
+	}
+	if hits < 2 {
+		hits = 2
+	}
+	if min < 1 {
+		min = 1
+	}
+	if min > 1440 {
+		min = 1440
+	}
+	if mode == "high" {
+		hits = max(2, int(math.Ceil(float64(hits)*0.6)))
+		min = minVal(1440, max(1, int(math.Round(float64(min)*1.5))))
+	}
+	return map[string]any{"on": outOn, "hits": hits, "min": min, "mode": mode}
+}
+
+func minVal(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func riskCfgAdminView(cfg *riskCfg) map[string]any {
 	return map[string]any{
 		"on": cfg.On, "mlOn": cfg.MlOn, "mlAct": cfg.MlAct,
@@ -717,14 +756,14 @@ func riskCfgAdminView(cfg *riskCfg) map[string]any {
 		"markLine": cfg.MarkLine, "throttleLine": cfg.ThrottleLine,
 		"actionLine": cfg.ActionLine, "minEvidence": cfg.MinEvidence, "deviceLink": cfg.DeviceLink,
 		"surfaces": map[string]any{
-			"ssh":      map[string]any{"on": cfg.SshOn, "hits": cfg.SshHits, "min": cfg.SshMin, "mode": cfg.Modes["ssh"]},
-			"oss":      map[string]any{"on": cfg.OssOn, "hits": cfg.OssHits, "min": cfg.OssBanMin, "mode": cfg.Modes["oss"]},
-			"download": map[string]any{"on": cfg.DlOn, "hits": cfg.DlHits, "min": cfg.DlBanMin, "mode": cfg.Modes["download"]},
-			"mirror":   map[string]any{"on": cfg.MirrorOn, "hits": cfg.MirrorHits, "min": cfg.MirrorBanMin, "mode": cfg.Modes["mirror"]},
-			"site":     map[string]any{"on": cfg.SiteOn, "hits": cfg.SiteHits, "min": cfg.SiteBanMin, "mode": cfg.Modes["site"]},
-			"web":      map[string]any{"on": cfg.WebOn, "hits": cfg.WebHits, "min": cfg.WebBanMin, "mode": cfg.Modes["web"]},
-			"www":      map[string]any{"on": cfg.WwwOn, "hits": cfg.WwwHits, "min": cfg.WwwBanMin, "mode": cfg.Modes["www"]},
-			"general":  map[string]any{"on": cfg.GeneralOn, "hits": cfg.GeneralHits, "min": cfg.GeneralBanMin, "mode": cfg.Modes["general"]},
+			"ssh":      riskSurfacePolicy(cfg.SshOn, cfg.SshHits, cfg.SshMin, cfg.Modes["ssh"]),
+			"oss":      riskSurfacePolicy(cfg.OssOn, cfg.OssHits, cfg.OssBanMin, cfg.Modes["oss"]),
+			"download": riskSurfacePolicy(cfg.DlOn, cfg.DlHits, cfg.DlBanMin, cfg.Modes["download"]),
+			"mirror":   riskSurfacePolicy(cfg.MirrorOn, cfg.MirrorHits, cfg.MirrorBanMin, cfg.Modes["mirror"]),
+			"site":     riskSurfacePolicy(cfg.SiteOn, cfg.SiteHits, cfg.SiteBanMin, cfg.Modes["site"]),
+			"web":      riskSurfacePolicy(cfg.WebOn, cfg.WebHits, cfg.WebBanMin, cfg.Modes["web"]),
+			"www":      riskSurfacePolicy(cfg.WwwOn, cfg.WwwHits, cfg.WwwBanMin, cfg.Modes["www"]),
+			"general":  riskSurfacePolicy(cfg.GeneralOn, cfg.GeneralHits, cfg.GeneralBanMin, cfg.Modes["general"]),
 		},
 	}
 }
@@ -749,18 +788,20 @@ func (a *App) handleAdminIpBans(c *RequestContext) {
 		if isActive {
 			active++
 		}
-		row := map[string]any{}
-		for k, val := range m {
-			row[k] = val
-		}
-		row["active"] = isActive
-		row["revokedAt"] = int64(riskNum(m["rev"], 0))
 		devs := []any{}
 		for _, d := range riskSlice(m["dev"]) {
+			if len(devs) >= 4 {
+				break
+			}
 			devs = append(devs, riskStr(d))
 		}
-		row["devices"] = devs
-		rows = append(rows, row)
+		rows = append(rows, map[string]any{
+			"ip": riskStr(m["ip"]), "at": int64(riskNum(m["at"], 0)), "until": int64(riskNum(m["until"], 0)),
+			"active": isActive, "revokedAt": int64(riskNum(m["rev"], 0)),
+			"reason": riskStr(m["reason"]), "s": riskNum(m["s"], 0),
+			"src": riskStr(m["src"]), "lv": riskInt(m["lv"], 0), "by": riskStr(m["by"]),
+			"devices": devs,
+		})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := riskMap(rows[i]), riskMap(rows[j])
@@ -773,8 +814,14 @@ func (a *App) handleAdminIpBans(c *RequestContext) {
 	if len(rows) > 300 {
 		rows = rows[:300]
 	}
+	active = 0
+	for _, v := range rows {
+		if riskMap(v)["active"] == true {
+			active++
+		}
+	}
 	admJson(c.W, http.StatusOK, map[string]any{
-		"ok": true, "total": len(items), "active": active,
+		"ok": true, "total": len(rows), "active": active,
 		"cfg": riskCfgAdminView(riskAutoBanCfg(a, riskSettingsOf(a))), "rows": rows,
 	}, nil)
 }
@@ -868,23 +915,79 @@ func (a *App) handleAdminOnline(c *RequestContext) {
 			}
 		}
 	}
+	// 与 Node 版 admOnlineDevices 对齐：合并 dev:live 心跳与 gate:ann:d:<6位配对码> 中的在线设备。
+	type onlineMeta struct {
+		pair string
+		name string
+		ts   int64
+	}
+	meta := map[string]onlineMeta{}
+	if a.KV != nil {
+		if keys, err := a.KV.List("gate:ann:d:"); err == nil {
+			for _, key := range keys {
+				pair := strings.TrimPrefix(key, "gate:ann:d:")
+				if len(pair) != 6 {
+					continue
+				}
+				digits := true
+				for i := 0; i < 6; i++ {
+					if pair[i] < '0' || pair[i] > '9' {
+						digits = false
+						break
+					}
+				}
+				if !digits {
+					continue
+				}
+				reg := riskKvJson(a.KV, key)
+				if reg == nil {
+					continue
+				}
+				for dev, v := range reg {
+					var ts int64
+					name := ""
+					if m := riskMap(v); m != nil {
+						ts = int64(riskNum(m["t"], 0))
+						name = riskCleanText(riskStr(m["n"]), 32)
+					} else {
+						ts = int64(riskNum(v, 0))
+					}
+					if ts == 0 {
+						continue
+					}
+					meta[dev] = onlineMeta{pair: pair, name: name, ts: ts}
+				}
+			}
+		}
+	}
+	devSet := map[string]struct{}{}
+	for d := range live {
+		devSet[d] = struct{}{}
+	}
+	for d := range meta {
+		devSet[d] = struct{}{}
+	}
 	online := []any{}
-	for device, v := range live {
-		ts := int64(riskNum(v, 0))
-		if now-ts > 300000 {
+	for dev := range devSet {
+		ts := int64(riskNum(live[dev], 0))
+		m, has := meta[dev]
+		if has && m.ts > ts {
+			ts = m.ts
+		}
+		if ts == 0 || now-ts > 300000 {
 			continue
 		}
 		via := "heartbeat"
-		name := ""
 		pair := ""
-		if ann := riskKvJson(a.KV, "ann:dev:"+device[:min(6, len(device))]); ann != nil {
-			if riskInt(ann["t"], 0) > 0 {
+		name := ""
+		if has {
+			name = m.name
+			if m.pair != "" {
+				pair = m.pair
 				via = "announce"
 			}
-			name = riskStr(ann["name"])
-			pair = riskStr(ann["pair"])
 		}
-		online = append(online, map[string]any{"d": device, "p": pair, "name": name, "ts": ts, "via": via})
+		online = append(online, map[string]any{"d": dev, "pair": pair, "name": name, "ts": ts, "via": via})
 	}
 	sort.Slice(online, func(i, j int) bool {
 		return riskInt(riskMap(online[i])["ts"], 0) > riskInt(riskMap(online[j])["ts"], 0)
@@ -922,9 +1025,9 @@ func (a *App) handleAdminRisk(c *RequestContext) {
 		}
 		items = append(items, map[string]any{
 			"kind": riskStr(m["k"]), "id": riskStr(m["id"]), "ip": riskStr(m["ip"]),
-			"s": score, "level": level, "ls": riskInt(m["s"], 0),
+			"s": score, "level": level, "ls": riskFreshScore(m, now),
 			"at": int64(riskNum(m["at"], 0)), "hits": riskInt(m["h"], 0),
-			"hs": riskInt(m["hs"], 0), "hat": int64(riskNum(m["hat"], 0)),
+			"hs": riskHistFresh(m, now), "hat": int64(riskNum(m["hat"], 0)),
 			"reasons": riskReasons(m, false), "histReasons": riskHistReasons(m, false),
 		})
 	}
@@ -1346,36 +1449,47 @@ func (a *App) handleAdminReputation(c *RequestContext) {
 			banByIp[riskStr(m["ip"])] = m
 		}
 	}
-	items := []any{}
-	for _, v := range riskSlice(riskKvJson(a.KV, "lic:risk:rep:idx")["items"]) {
+	rawItems := riskSlice(riskKvJson(a.KV, "lic:risk:rep:idx")["items"])
+	rows := []any{}
+	for _, v := range rawItems {
 		m := riskMap(v)
-		if m == nil {
+		if m == nil || riskStr(m["ip"]) == "" {
 			continue
 		}
-		score := riskNum(m["score"], 0)
+		at := int64(riskNum(m["at"], 0))
+		if at <= now-riskRepKeepMs {
+			continue
+		}
+		score := math.Round(riskRepDecay(riskNum(m["s"], 0), now-at)*10) / 10
+		kinds := map[string]any{}
+		if km := riskMap(m["k"]); km != nil {
+			for k, val := range km {
+				kinds[k] = val
+			}
+		}
 		row := map[string]any{
 			"ip": riskStr(m["ip"]), "score": score, "level": riskRepLevel(score),
-			"at": int64(riskNum(m["at"], 0)), "n": riskInt(m["n"], 0),
-			"kinds": m["kinds"], "subnet": riskSubnetOf(riskStr(m["ip"])),
+			"at": at, "n": riskInt(m["n"], 0), "kinds": kinds,
+			"subnet": riskSubnetOf(riskStr(m["ip"])),
 		}
 		if ban := banByIp[riskStr(m["ip"])]; ban != nil {
-			row["banned"] = riskNum(ban["rev"], 0) == 0 && riskIpBanActive(ban, now)
-			row["banUntil"] = int64(riskNum(ban["until"], 0))
+			until := int64(riskNum(ban["until"], 0))
+			row["banned"] = riskNum(ban["rev"], 0) == 0 && (until == 0 || until > now)
+			row["banUntil"] = until
 			row["banSrc"] = riskStr(ban["src"])
 		} else {
 			row["banned"] = false
 			row["banUntil"] = int64(0)
 			row["banSrc"] = ""
 		}
-		items = append(items, row)
+		rows = append(rows, row)
 	}
-	sort.Slice(items, func(i, j int) bool { return riskNum(riskMap(items[i])["score"], 0) > riskNum(riskMap(items[j])["score"], 0) })
-	total := len(items)
-	if len(items) > limit {
-		items = items[:limit]
+	sort.SliceStable(rows, func(i, j int) bool { return riskNum(riskMap(rows[i])["score"], 0) > riskNum(riskMap(rows[j])["score"], 0) })
+	if len(rows) > limit {
+		rows = rows[:limit]
 	}
 	admJson(c.W, http.StatusOK, map[string]any{
-		"ok": true, "total": total, "rows": items,
+		"ok": true, "total": len(rawItems), "rows": rows,
 		"levels": map[string]int{"watch": 30, "high": 60, "critical": 80},
 	}, nil)
 }
@@ -1417,10 +1531,32 @@ func (a *App) handleAdminSubnets(c *RequestContext) {
 		rows = rows[:200]
 	}
 	cfg := riskAutoBanCfg(a, riskSettingsOf(a))
+	ccMode := cfg.Modes["netCc"]
+	if ccMode != "high" && ccMode != "record" {
+		ccMode = "normal"
+	}
+	ccOn := cfg.NetCcOn
+	if ccMode == "high" {
+		ccOn = true
+	} else if ccMode == "record" {
+		ccOn = false
+	}
+	ccMinIps := cfg.NetCcMinIps
+	ccMinHits := cfg.NetCcMinHits
+	ccBanMin := cfg.NetCcBanMin
+	if ccMode == "high" {
+		ccMinIps = max(2, int(math.Ceil(float64(ccMinIps)*0.6)))
+		ccMinHits = max(3, int(math.Ceil(float64(ccMinHits)*0.6)))
+		ccBanMin = minVal(1440, int(math.Round(float64(ccBanMin)*1.5)))
+	}
 	admJson(c.W, http.StatusOK, map[string]any{
 		"ok": true, "total": len(rows), "active": active,
-		"cfg": map[string]any{"netOn": cfg.NetOn, "minIps": cfg.NetMinIps, "minHits": cfg.NetMinHits, "windowMin": cfg.NetWindowMin, "banMin": cfg.NetBanMin},
-		"rows": rows,
+		"cfg": map[string]any{
+			"netOn": cfg.NetOn, "minIps": cfg.NetMinIps, "minHits": cfg.NetMinHits,
+			"windowMin": cfg.NetWindowMin, "banMin": cfg.NetBanMin,
+			"ccMode": ccMode, "ccOn": ccOn, "ccMinIps": ccMinIps, "ccMinHits": ccMinHits,
+			"ccWindowMin": cfg.NetCcWindowMin, "ccBanMin": ccBanMin,
+		}, "rows": rows,
 	}, nil)
 }
 
@@ -1432,6 +1568,7 @@ var riskCrawlerEngines = map[string]bool{
 	"googlebot": true, "bingbot": true, "baiduspider": true, "yisouspider": true,
 	"sogou": true, "duckduckbot": true, "applebot": true, "yandexbot": true,
 	"petalbot": true, "facebookexternalhit": true, "twitterbot": true, "slurp": true,
+	"360spider": true, "bytespider": true,
 }
 
 func (a *App) handleAdminCrawlerVerify(c *RequestContext) {
@@ -1482,6 +1619,9 @@ func (a *App) handleAdminCrawlerRanges(c *RequestContext) {
 				ranges = map[string]any{}
 			}
 		}
+		if len(ranges) == 0 {
+			ranges = riskBundledCrawlerRangesDoc()
+		}
 		admJson(c.W, http.StatusOK, map[string]any{
 			"ok": true, "stored": doc != nil, "at": int64(riskNum(doc["at"], 0)),
 			"source": map[bool]string{true: "kv", false: "bundled"}[doc != nil], "ranges": ranges,
@@ -1527,6 +1667,7 @@ func (a *App) handleAdminCrawlerRanges(c *RequestContext) {
 	}
 	now := riskNow()
 	riskKvSave(a.KV, "lic:crawler:ranges", map[string]any{"at": now, "ranges": clean, "by": riskAdmUser(a), "src": "feed"})
+	riskCrawlerRangesInvalidate()
 	riskAudit(a, "crawler_ranges", map[string]any{"engines": len(clean)})
 	admJson(c.W, http.StatusOK, map[string]any{"ok": true, "at": now, "engines": len(clean), "ranges": clean}, nil)
 }
@@ -1534,6 +1675,32 @@ func (a *App) handleAdminCrawlerRanges(c *RequestContext) {
 // ---------------------------------------------------------------------------
 // 7.25 Backfill
 // ---------------------------------------------------------------------------
+
+func riskBackfillStatusMap(a *App, now int64) map[string]any {
+	items := riskSlice(riskKvJson(a.KV, "lic:risk:index")["items"])
+	hist, histHigh := 0, 0
+	var last int64
+	for _, v := range items {
+		m := riskMap(v)
+		if m == nil {
+			continue
+		}
+		hs := riskHistFresh(m, now)
+		if hs > 0 {
+			hist++
+		}
+		if hs >= 60 {
+			histHigh++
+		}
+		if hat := int64(riskNum(m["hat"], 0)); hat > last {
+			last = hat
+		}
+	}
+	return map[string]any{
+		"marker": riskKvJson(a.KV, "lic:risk:backfill"), "hist": hist,
+		"histHigh": histHigh, "lastHistAt": last, "now": now,
+	}
+}
 
 func (a *App) handleAdminRiskBackfill(c *RequestContext) {
 	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
@@ -1543,9 +1710,13 @@ func (a *App) handleAdminRiskBackfill(c *RequestContext) {
 		return
 	}
 	now := riskNow()
-	status := map[string]any{"marker": riskKvJson(a.KV, "lic:risk:backfill"), "hist": 0, "histHigh": 0, "lastHistAt": 0, "now": now}
+	status := riskBackfillStatusMap(a, now)
 	if c.Method == http.MethodGet {
-		admJson(c.W, http.StatusOK, map[string]any{"ok": true, "marker": status["marker"], "hist": 0, "histHigh": 0, "lastHistAt": 0, "now": now}, nil)
+		out := map[string]any{"ok": true}
+		for k, v := range status {
+			out[k] = v
+		}
+		admJson(c.W, http.StatusOK, out, nil)
 		return
 	}
 	body, ok := riskAdmBody(c)
@@ -1621,9 +1792,26 @@ func (a *App) handleAdminRiskModel(c *RequestContext) {
 		riskMlMu.Lock()
 		cachedAt = riskMlCachedAt
 		riskMlMu.Unlock()
+		var prev any = nil
+		if p := riskKvJson(a.KV, "lic:risk:model:prev"); p != nil {
+			prev = map[string]any{"mv": max(1, riskInt(p["mv"], 1)), "createdAt": riskStr(p["createdAt"])}
+		}
+		fbMeta := riskKvJson(a.KV, "lic:risk:fb:meta")
+		feedback := map[string]any{
+			"total": max(0, riskInt(fbMeta["total"], 0)),
+			"pos":   max(0, riskInt(fbMeta["pos"], 0)),
+			"neg":   max(0, riskInt(fbMeta["neg"], 0)),
+		}
+		var train any = nil
+		if tr := riskKvJson(a.KV, "lic:risk:model:train"); tr != nil {
+			train = map[string]any{
+				"at": int64(riskNum(tr["at"], 0)), "n": riskInt(tr["n"], 0), "seq": riskInt(tr["seq"], 0),
+				"mv": riskInt(tr["mv"], 0), "auto": tr["auto"] == true,
+			}
+		}
 		out := map[string]any{
 			"ok": true, "model": riskMlModelMeta(model, cachedAt),
-			"prev": nil, "feedback": nil, "train": nil,
+			"prev": prev, "feedback": feedback, "train": train,
 		}
 		if c.URL.Query().Get("full") == "1" {
 			if s, ok := a.KV.Get(riskModelKey); ok {
@@ -1811,7 +1999,11 @@ func riskLearnRun(a *App, model *riskMlModel, lr float64, dryRun bool) bool {
 		"threshold": next.Threshold, "high": next.High, "mv": next.MV, "createdAt": next.CreatedAt,
 		"weights": sparse,
 	})
-	riskKvSave(a.KV, riskLearnKey, map[string]any{"at": now, "samples": n})
+	seq := riskInt(riskKvJson(a.KV, "lic:risk:fb:meta")["total"], 0)
+	riskKvSave(a.KV, riskLearnKey, map[string]any{
+		"at": now, "seq": seq, "n": int(n), "pos": len(positive), "neg": len(negative),
+		"lr": lr, "by": riskAdmUser(a), "auto": false, "mv": next.MV,
+	})
 	riskMlSetCache(next)
 	riskAudit(a, "risk-model-learn", map[string]any{"samples": n})
 	return true
@@ -1866,6 +2058,35 @@ func jsonRaw(s string) map[string]any {
 	return map[string]any{}
 }
 
+func riskFeedbackMetaOf(a *App) map[string]any {
+	meta := riskKvJson(a.KV, "lic:risk:fb:meta")
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	return map[string]any{
+		"w": max(0, min(5, riskInt(meta["w"], 0))),
+		"total": max(0, riskInt(meta["total"], 0)),
+		"pos":   max(0, riskInt(meta["pos"], 0)),
+		"neg":   max(0, riskInt(meta["neg"], 0)),
+		"at":    int64(riskNum(meta["at"], 0)),
+	}
+}
+
+func riskFeedbackChunksAll(a *App) [][]any {
+	out := make([][]any, 6)
+	for i := 0; i < 6; i++ {
+		doc := riskKvJson(a.KV, "lic:risk:fb:c:"+strconv.Itoa(i))
+		rows := []any{}
+		for _, v := range riskSlice(doc["items"]) {
+			if m := riskMap(v); m != nil {
+				rows = append(rows, m)
+			}
+		}
+		out[i] = rows
+	}
+	return out
+}
+
 func (a *App) handleAdminRiskFeedback(c *RequestContext) {
 	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrServiceOrigin); done {
 		return
@@ -1874,30 +2095,59 @@ func (a *App) handleAdminRiskFeedback(c *RequestContext) {
 		return
 	}
 	if c.Method == http.MethodGet {
-		meta := riskKvJson(a.KV, "lic:risk:fb:meta")
-		if meta == nil {
-			meta = map[string]any{}
-		}
-		items := []any{}
-		for i := 0; i < 6; i++ {
-			doc := riskKvJson(a.KV, "lic:risk:fb:c:"+strconv.Itoa(i))
-			for _, v := range riskSlice(doc["items"]) {
-				items = append(items, v)
+		chunks := riskFeedbackChunksAll(a)
+		all := []any{}
+		for _, rows := range chunks {
+			for _, v := range rows {
+				m := riskMap(v)
+				if m == nil || riskStr(m["id"]) == "" {
+					continue
+				}
+				if _, ok := riskAsFloat(m["ts"]); !ok {
+					continue
+				}
+				all = append(all, m)
 			}
 		}
-		limit := max(1, min(200, riskInt(c.URL.Query().Get("limit"), 50)))
-		if len(items) > limit {
-			items = items[:limit]
+		sort.SliceStable(all, func(i, j int) bool {
+			return riskNum(riskMap(all[i])["ts"], 0) > riskNum(riskMap(all[j])["ts"], 0)
+		})
+		newest := []any{}
+		seen := map[string]bool{}
+		for _, v := range all {
+			m := riskMap(v)
+			key := riskStr(m["ip"]) + "|" + riskStr(m["m"]) + "|" + riskStr(m["path"])
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			newest = append(newest, m)
 		}
-		out := map[string]any{"ok": true, "stored": len(items), "items": items, "train": nil}
-		for k, v := range meta {
-			out[k] = v
+		totalNewest := len(newest)
+		limit := max(1, min(1200, riskInt(c.URL.Query().Get("limit"), 50)))
+		if len(newest) > limit {
+			newest = newest[:limit]
 		}
-		if _, ok := out["total"]; !ok {
-			out["total"], out["pos"], out["neg"] = 0, 0, 0
+		activePos := 0
+		for _, v := range newest {
+			if riskInt(riskMap(v)["label"], 0) != 0 {
+				activePos++
+			}
 		}
-		out["lifetime"] = map[string]any{"total": 0, "pos": 0, "neg": 0}
-		admJson(c.W, http.StatusOK, out, nil)
+		meta := riskFeedbackMetaOf(a)
+		var train any = nil
+		if tr := riskKvJson(a.KV, "lic:risk:model:train"); tr != nil {
+			train = map[string]any{
+				"at": int64(riskNum(tr["at"], 0)), "n": riskInt(tr["n"], 0), "seq": riskInt(tr["seq"], 0),
+				"mv": riskInt(tr["mv"], 0), "auto": tr["auto"] == true,
+			}
+		}
+		admJson(c.W, http.StatusOK, map[string]any{
+			"ok": true, "stored": len(all), "total": totalNewest,
+			"pos": activePos, "neg": len(newest) - activePos,
+			"lifetime": map[string]any{"total": meta["total"], "pos": meta["pos"], "neg": meta["neg"]},
+			"train": train, "items": newest,
+		}, nil)
 		return
 	}
 	body, ok := riskAdmBody(c)
@@ -1905,66 +2155,127 @@ func (a *App) handleAdminRiskFeedback(c *RequestContext) {
 		return
 	}
 	if body["clear"] == true {
-		removed := 0
+		removed := riskInt(riskFeedbackMetaOf(a)["total"], 0)
 		for i := 0; i < 6; i++ {
-			key := "lic:risk:fb:c:" + strconv.Itoa(i)
-			removed += len(riskSlice(riskKvJson(a.KV, key)["items"]))
-			riskKvSave(a.KV, key, map[string]any{"items": []any{}})
+			riskKvDelete(a.KV, "lic:risk:fb:c:"+strconv.Itoa(i))
 		}
+		riskKvDelete(a.KV, "lic:risk:fb:meta")
 		riskAudit(a, "risk-feedback-clear", map[string]any{"removed": removed})
 		admJson(c.W, http.StatusOK, map[string]any{"ok": true, "removed": removed}, nil)
 		return
 	}
-	ip := riskStr(body["ip"])
+	ip := strings.TrimSpace(riskStr(body["ip"]))
 	tokens := riskSlice(body["tokens"])
 	if ip == "" || len(tokens) == 0 {
 		admJson(c.W, http.StatusBadRequest, errBody("缺少 IP 或特征 token"), nil)
 		return
 	}
-	label := riskInt(body["label"], 0)
-	item := map[string]any{
-		"ip": ip, "path": riskStr(body["path"]), "method": riskStr(body["method"]),
-		"service": riskStr(body["service"]), "label": label, "score": riskNum(body["score"], 0),
-		"tokens": tokens, "src": riskStr(body["src"]), "ts": riskNow(),
+	label := 0
+	if lb, ok := riskCoerceBool(body["label"]); ok && lb {
+		label = 1
 	}
-	// dedup by ip+path+label
+	method := strings.ToUpper(strings.TrimSpace(riskStr(body["method"])))
+	if method == "" {
+		method = "GET"
+	}
+	if len(method) > 16 {
+		method = method[:16]
+	}
+	path := riskStr(body["path"])
+	if path == "" {
+		path = "/"
+	}
+	if len(path) > 512 {
+		path = path[:512]
+	}
+	svc := riskStr(body["service"])
+	if svc == "" {
+		svc = riskStr(body["svc"])
+	}
+	if len(svc) > 16 {
+		svc = svc[:16]
+	}
+	src := riskStr(body["src"])
+	if src == "" {
+		src = "manual"
+	}
+	if len(src) > 12 {
+		src = src[:12]
+	}
+	id := riskFnv(ip + "|" + method + "|" + path + "|" + strconv.Itoa(label))
+	chunks := riskFeedbackChunksAll(a)
 	duplicate := false
-	doc := riskKvJson(a.KV, "lic:risk:fb:c:0")
-	items := riskSlice(doc["items"])
-	for _, v := range items {
-		m := riskMap(v)
-		if m != nil && riskStr(m["ip"]) == ip && riskStr(m["path"]) == riskStr(body["path"]) && riskInt(m["label"], -1) == label {
-			duplicate = true
+	for _, rows := range chunks {
+		for _, v := range rows {
+			if m := riskMap(v); m != nil && riskStr(m["id"]) == id {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
 			break
 		}
 	}
-	if !duplicate {
-		items = append([]any{item}, items...)
-		if len(items) > 200 {
-			items = items[:200]
+	var sample map[string]any
+	var scoreVal any = nil
+	if s, ok := riskAsFloat(body["score"]); ok {
+		if s < 0 {
+			s = 0
 		}
-		riskKvSave(a.KV, "lic:risk:fb:c:0", map[string]any{"items": items})
+		if s > 1 {
+			s = 1
+		}
+		scoreVal = math.Round(s*1e4) / 1e4
 	}
-	var unbanned, trustUntil int64
+	meta := riskFeedbackMetaOf(a)
+	now := riskNow()
+	if !duplicate {
+		sample = map[string]any{
+			"id": id, "ts": now, "label": label, "p": scoreVal, "ip": ip, "m": method,
+			"path": path, "svc": svc, "src": src, "t": tokens,
+		}
+		idx := riskInt(meta["w"], 0)
+		if idx < 0 || idx > 5 {
+			idx = 0
+		}
+		items := chunks[idx]
+		if len(items) >= 200 {
+			idx = (idx + 1) % 6
+			items = []any{}
+		}
+		items = append(items, sample)
+		riskKvSave(a.KV, "lic:risk:fb:c:"+strconv.Itoa(idx), map[string]any{"at": now, "items": items})
+		riskKvSave(a.KV, "lic:risk:fb:meta", map[string]any{
+			"w": idx, "total": riskInt(meta["total"], 0) + 1,
+			"pos": riskInt(meta["pos"], 0) + func() int { if label != 0 { return 1 }; return 0 }(),
+			"neg": riskInt(meta["neg"], 0) + func() int { if label == 0 { return 1 }; return 0 }(),
+			"at": now,
+		})
+	}
+	unbanned := false
+	var trustUntil int64
 	if label == 0 {
+		unbanned = riskIpBanClear(a, ip, riskAdmUser(a))
+		trustDisabled := false
 		if v, ok := body["trust"]; ok {
-			if b, _ := v.(bool); !b {
-				// trust disabled
-			} else {
-				cfg := riskAutoBanCfg(a, riskSettingsOf(a))
-				trustUntil = riskIpTrustSet(a, ip, cfg.TrustHours, riskAdmUser(a), "误报反馈")
+			if b, okBool := v.(bool); okBool && !b {
+				trustDisabled = true
 			}
-		} else {
-			cfg := riskAutoBanCfg(a, riskSettingsOf(a))
-			trustUntil = riskIpTrustSet(a, ip, cfg.TrustHours, riskAdmUser(a), "误报反馈")
 		}
-		if riskIpBanClear(a, ip, riskAdmUser(a)) {
-			unbanned = 1
+		cfg := riskAutoBanCfg(a, riskSettingsOf(a))
+		if !trustDisabled && cfg.TrustHours > 0 {
+			trustUntil = riskIpTrustSet(a, ip, cfg.TrustHours, riskAdmUser(a), "误报标注")
 		}
-	} else if label == 1 && body["untrust"] == true {
+	} else if body["untrust"] == true {
 		riskIpTrustClear(a, ip)
 	}
-	riskAudit(a, "risk-feedback", map[string]any{"ip": ip, "label": label})
+	var item any
+	if duplicate {
+		item = map[string]any{"ip": ip, "label": label}
+	} else {
+		item = map[string]any{"id": id, "ip": ip, "label": label, "path": path, "m": method, "ts": now}
+	}
+	riskAudit(a, "risk-feedback", map[string]any{"ip": ip, "label": label, "path": path, "duplicate": duplicate, "unbanned": unbanned, "trustUntil": trustUntil})
 	admJson(c.W, http.StatusOK, map[string]any{
 		"ok": true, "duplicate": duplicate, "item": item, "unbanned": unbanned,
 		"trustUntil": trustUntil, "trustHours": riskAutoBanCfg(a, riskSettingsOf(a)).TrustHours,
@@ -2137,7 +2448,7 @@ func (a *App) handleAdminFleet(c *RequestContext) {
 		return
 	}
 	admJson(c.W, http.StatusOK, map[string]any{
-		"ok": true, "at": riskNow(), "servers": []any{},
+		"ok": true, "at": riskNow(), "servers": collectFleetServers(),
 	}, nil)
 }
 
@@ -2145,18 +2456,7 @@ func (a *App) handleAdminServer(c *RequestContext) {
 	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
 		return
 	}
-	now := riskNow()
-	host, _ := os.Hostname()
-	admJson(c.W, http.StatusOK, map[string]any{
-		"ok": true, "at": now, "host": host, "platform": "linux", "arch": "amd64",
-		"cores": 0, "uptimeSec": 0,
-		"load": map[string]any{"m1": 0, "m5": 0, "m15": 0}, "loadPct": 0, "cpuPct": 0,
-		"mem": map[string]any{"total": 0, "used": 0, "free": 0, "pct": 0},
-		"swap": map[string]any{}, "disk": map[string]any{},
-		"net": map[string]any{"rxRate": 0, "txRate": 0, "rxTotal": 0, "txTotal": 0},
-		"proc": map[string]any{"rss": 0, "heapUsed": 0, "heapTotal": 0, "external": 0, "pid": os.Getpid(), "uptimeSec": 0},
-		"services": []any{}, "ports": []any{},
-	}, nil)
+	admJson(c.W, http.StatusOK, collectServerMetrics(), nil)
 }
 
 // ---------------------------------------------------------------------------
@@ -2220,31 +2520,76 @@ func riskParseEnvFile(path string) map[string]string {
 	return out
 }
 
+type riskEnvPair struct {
+	key, value string
+}
+
+func riskParseEnvOrdered(path string) []riskEnvPair {
+	out := []riskEnvPair{}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		if i := strings.IndexByte(line, '='); i > 0 {
+			out = append(out, riskEnvPair{key: strings.TrimSpace(line[:i]), value: strings.TrimSpace(line[i+1:])})
+		}
+	}
+	return out
+}
+
 func (a *App) handleAdminEnvGet(c *RequestContext) {
 	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOrService); done {
 		return
 	}
-	values := riskParseEnvFile(riskEnvFilePath())
-	if len(values) == 0 {
+	pairs := riskParseEnvOrdered(riskEnvFilePath())
+	if len(pairs) == 0 {
 		admJson(c.W, http.StatusInternalServerError, errBody("读不到 env 文件（请检查 /etc/csh-backend/csh-api.env 权限：服务用户需能读取，如 root:csh-env 0640 且服务用户属于 csh-env 组）"), nil)
 		return
 	}
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	fields := []any{}
-	for _, k := range keys {
-		v := values[k]
+	groupOrder := []string{}
+	groupFields := map[string][]any{}
+	for _, kv := range pairs {
+		k, v := kv.key, kv.value
 		secret := riskEnvIsSecret(k) || (k == "CSH_ADMIN_PASS" && v != "")
-		fields = append(fields, map[string]any{
+		f := map[string]any{
 			"key": k, "value": riskEnvMask(k, v), "secret": secret,
 			"locked": envLocked[k], "empty": v == "",
-		})
+		}
+		fields = append(fields, f)
+		group := "基础"
+		switch {
+		case strings.HasPrefix(k, "OSS_"):
+			group = "对象存储 OSS"
+		case strings.HasPrefix(k, "GITHUB_"):
+			group = "GitHub"
+		case strings.HasPrefix(k, "DL_"):
+			group = "下载分发"
+		case strings.HasPrefix(k, "GC_"):
+			group = "存储回收"
+		case strings.HasPrefix(k, "SUBMIT_"):
+			group = "投稿"
+		case strings.HasPrefix(k, "CSH_LIC") || strings.HasPrefix(k, "CSH_OFFICIAL"):
+			group = "授权激活"
+		case strings.HasPrefix(k, "CSH_RISK"):
+			group = "风控"
+		case strings.HasPrefix(k, "CSH_ADMIN"):
+			group = "后台安全"
+		}
+		if _, exists := groupFields[group]; !exists {
+			groupOrder = append(groupOrder, group)
+		}
+		groupFields[group] = append(groupFields[group], f)
 	}
-	groups := []any{
-		map[string]any{"id": "all", "title": "环境变量", "fields": fields},
+	groups := []any{}
+	for _, gid := range groupOrder {
+		groups = append(groups, map[string]any{"id": gid, "title": gid, "fields": groupFields[gid]})
 	}
 	admJson(c.W, http.StatusOK, map[string]any{
 		"ok": true, "path": riskEnvFilePath(), "total": len(fields), "fields": fields, "groups": groups,
@@ -2350,15 +2695,14 @@ func (a *App) handleAdminRestart(c *RequestContext) {
 // ---------------------------------------------------------------------------
 
 var riskSettingKeys = []string{
-	"dlDailyLimit", "dlIpDailyCap", "dlTicketMinutes", "dlMode",
+	"dlDailyLimit", "dlIpDailyCap", "dlTicketMinutes", "dlMode", "signPerIpPerDay", "signGlobalPerDay", "signGlobalGbPerDay",
 	"submitMaxPerDay", "submitMaxPending", "submitRequireSource",
 	"echoMaxPerDay", "echoMaxLen", "feedbackMaxPerDay",
 	"annTextMax", "annTtlSec", "annRateSec", "annPairDeviceMax", "annNewPairPerIpDay",
-	"repDlTicketMin", "repDlTicketDay", "repOssSignMin", "repOssSignDay", "repMirrorSignMin", "repMirrorSignDay",
-	"repSubmitMin", "repSubmitDay", "repEchoMin", "repEchoDay", "repFeedbackMin", "repFeedbackDay", "repActivateMin", "repActivateDay",
+	"repDlTicketMin", "repDlTicketDay", "repOssSignMin", "repOssSignDay", "repMirrorSignMin", "repMirrorSignDay", "repSubmitMin", "repSubmitDay", "repEchoMin", "repEchoDay", "repFeedbackMin", "repFeedbackDay", "repActivateMin", "repActivateDay",
+	"riskMlOn", "riskAutoBan", "riskMlAct", "riskBanBaseMin", "riskBanMaxMin", "riskAllowIps", "riskSshBan", "riskSshHits", "riskSshInvalidHits", "riskSshBanMin", "riskSshWindowMin", "riskBanMinHits", "riskBanMinPaths", "riskTrustHours", "riskActionLine", "riskThrottleLine", "riskMinEvidence", "riskOssBan", "riskOssHits", "riskDlBan", "riskDlHits", "riskMirrorBan", "riskMirrorHits", "riskSiteBan", "riskSiteHits", "riskSiteCriticalHits", "riskDeviceLink", "riskLearnOn", "riskLearnMin", "riskWebBan", "riskWebHits", "riskWebBanMin", "riskWwwBan", "riskWwwHits", "riskWwwBanMin", "riskGeneralBan", "riskGeneralHits", "riskGeneralBanMin", "riskNetCcBan", "riskNetCcMinIps", "riskNetCcMinHits", "riskNetCcWindowMin", "riskNetCcBanMin", "riskSshMode", "riskOssMode", "riskDlMode", "riskMirrorMode", "riskSiteMode", "riskWebMode", "riskWwwMode", "riskGeneralMode", "riskNetCcMode",
 	"licEnforce", "licEnforceAt", "licDays", "licOfficialDays", "licTryPerDay", "licDeviceRegPerIpDay", "licTouchHours", "licLegacyUntil", "licBrowserStrict", "licCodeMaxDevices",
 	"admSessionHours", "admLoginFailLimit", "admLoginFailWindowMin",
-	"riskMlOn", "riskAutoBan", "riskMlAct", "riskBanBaseMin", "riskBanMaxMin", "riskAllowIps", "riskSshBan", "riskSshHits", "riskSshInvalidHits", "riskSshBanMin", "riskSshWindowMin", "riskBanMinHits", "riskBanMinPaths", "riskTrustHours", "riskActionLine", "riskThrottleLine", "riskMinEvidence", "riskOssBan", "riskOssHits", "riskDlBan", "riskDlHits", "riskMirrorBan", "riskMirrorHits", "riskSiteBan", "riskSiteHits", "riskSiteCriticalHits", "riskDeviceLink", "riskLearnOn", "riskLearnMin",
 }
 
 var riskSettingKeySet = func() map[string]bool {
@@ -2408,24 +2752,9 @@ var settingMeta = map[string]settingMetaDef{
 	"repFeedbackDay": {"反馈 · 每日", "num", "次", "", 1, 10000, nil},
 	"repActivateMin": {"激活尝试 · 每分钟", "num", "次", "", 1, 10000, nil},
 	"repActivateDay": {"激活尝试 · 每日", "num", "次", "", 1, 10000, nil},
-	"licEnforce": {"授权闸门", "bool", "", "关闭时只记日志不拦截；打开后未授权的构建立即被拒绝。", nil, nil, nil},
-	"licEnforceAt": {"定时开闸时间", "iso", "", "到点后自动开闸，无需人工干预。留空表示不定时。", nil, nil, nil},
-	"licDays": {"激活有效期", "num", "天", "激活码换来的令牌有效期。", 1, 3650, nil},
-	"licOfficialDays": {"官方构建令牌有效期", "num", "天", "带构建签名的客户端自动换来的令牌有效期，缩短可加快密钥轮换的生效速度。", 1, 365, nil},
-	"licTryPerDay": {"每来源每日激活尝试", "num", "次", "防止离线爆破激活码。", 1, 1000, nil},
-	"licDeviceRegPerIpDay": {"每来源每日登记设备", "num", "台", "同一个 IP 每天最多让多少台「首次出现」的设备进入后台列表。", 1, 100000, nil},
-	"licTouchHours": {"设备活跃刷新间隔", "num", "小时", "同一设备多久刷新一次最近活跃时间，调小会让写入更频繁。", 1, 168, nil},
-	"licLegacyUntil": {"旧客户端豁免截止", "iso", "", "没有构建签名的老版本在此时间前不受闸门影响。留空表示不豁免。", nil, nil, nil},
-	"licBrowserStrict": {"网页端严格判定", "bool", "", "要求网页请求同时带齐 Fetch 元数据、来源白名单与正常浏览器 UA。站点被误伤时可临时关闭。", nil, nil, nil},
-	"licCodeMaxDevices": {"单个激活码可绑定设备数", "num", "台", "同一枚激活码最多换多少台设备的令牌，0 表示不限。重装同机不重复计数。", 0, 100, nil},
-	"admSessionHours": {"后台会话时长", "num", "小时", "登录后 Cookie 的有效期，过期需要重新登录。", 1, 168, nil},
-	"admLoginFailLimit": {"登录失败锁定阈值", "num", "次", "同一来源在窗口期内失败多少次后暂时禁止登录。", 1, 100, nil},
-	"admLoginFailWindowMin": {"登录失败统计窗口", "num", "分钟", "锁定时长与统计窗口一致，从最后一次失败开始算。", 1, 1440, nil},
 	"riskMlOn": {"模型推理", "bool", "", "关闭后只用规则信号；模型管理、解释与本地巡检仍可用。", nil, nil, nil},
 	"riskAutoBan": {"模型自动封禁", "bool", "", "高置信请求在本次响应直接 429，并临时封禁来源 IP。", nil, nil, nil},
-	"riskMlAct": {"自动封禁最低模型分", "num", "", "还需叠加至少一条强规则信号；调低会增加误封。", 0, 0, nil},
-	"riskChallengeOn": {"模型分自动触发 JS 挑战", "bool", "", "疑似自动化流量达到触发分时，要求浏览器先完成一次短时 JS 挑战；关闭后只记录不挑战。", nil, nil, nil},
-	"riskChallengeScore": {"JS 挑战触发模型分", "num", "", "命中自动化纹理且模型分达到该值、但低于自动封禁线时触发；调低会更容易出现挑战。", 0, 0, nil},
+	"riskMlAct": {"自动封禁最低模型分", "num", "", "还需叠加至少一条强规则信号；调低会增加误封。", 0.5, 0.999, nil},
 	"riskBanBaseMin": {"首次封禁时长", "num", "分钟", "7 天内再犯按 3 倍递进，最长不超过下面的上限。", 1, 1440, nil},
 	"riskBanMaxMin": {"封禁时长上限", "num", "分钟", "递进封禁的封顶值；手动封禁不受此限制。", 1, 1440, nil},
 	"riskAllowIps": {"封禁白名单", "ips", "", "精确 IP 或 IPv4 CIDR，逗号分隔。白名单最高优先，手动封禁也会被拒绝。", nil, nil, nil},
@@ -2449,82 +2778,350 @@ var settingMeta = map[string]settingMetaDef{
 	"riskSiteBan": {"全站代理联动封禁", "bool", "", "全站代理的扫描器探测、敏感路径与 444 断连达到阈值时封禁。", nil, nil, nil},
 	"riskSiteHits": {"全站代理失败次数阈值", "num", "次", "全站代理扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
 	"riskSiteCriticalHits": {"凭据文件快速封禁阈值", "num", "个路径", "同一 IP 请求不同凭据/密钥文件（.aws、.git、.env、.npmrc 等）达到该数量即快速封禁。", 1, 20, nil},
-	"riskWebBan": {"主站 web 联动封禁", "bool", "", "主站扫描器探测、敏感路径与 444 断连达到阈值时封禁。", nil, nil, nil},
-	"riskWebHits": {"主站失败次数阈值", "num", "次", "主站扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskWwwBan": {"官网 www 联动封禁", "bool", "", "官网扫描器探测与敏感路径达到阈值时封禁。", nil, nil, nil},
-	"riskWwwHits": {"官网失败次数阈值", "num", "次", "官网扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskMode": {"防护模式", "num", "", "0 = 仅记录（只打分不自动封禁）；1 = 正常接管；2 = 高敏（阈值收紧，仍保留白名单与爬虫放行）。", 0, 2, nil},
-	"riskSshMode": {"SSH 面模式", "num", "次", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
+	"riskDeviceLink": {"封禁联动设备码", "bool", "", "已登记设备随 IP 一起被封禁；只在事件带设备码且该设备已登记时生效。", nil, nil, nil},
 	"riskLearnOn": {"自学习", "bool", "", "用人工标注与高置信自动样本做增量更新，带锚点守卫与版本回滚。", nil, nil, nil},
 	"riskLearnMin": {"自动学习最少新增标注", "num", "条", "新增标注达到该数量后，下次巡检触发一次自动学习；手动学习不受限制。", 5, 500, nil},
-	"riskLearnIntervalMin": {"自动学习检查周期", "num", "分钟", "每隔 N 分钟检查一次待学习样本；达到样本阈值且距离上次训练超过最小间隔时才训练。", 1, 1440, nil},
-	"riskDeviceLink": {"设备联动计分", "bool", "", "带设备码的请求与其历史行为联动计分；关闭后设备只按独立信号评估。", nil, nil, nil},
-	"riskWebBanMin": {"主站联动封禁时长", "num", "分钟", "主站面触发封禁的 API 封禁时长。", 1, 1440, nil},
-	"riskWwwBanMin": {"官网联动封禁时长", "num", "分钟", "官网面触发封禁的 API 封禁时长。", 1, 1440, nil},
-	"riskGeneralBan": {"通用面联动封禁", "bool", "", "通用面探测/扫描达到阈值时封禁来源 IP。", nil, nil, nil},
-	"riskGeneralHits": {"通用面失败次数阈值", "num", "次", "通用面探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
-	"riskGeneralBanMin": {"通用面联动封禁时长", "num", "分钟", "通用面触发封禁的 API 封禁时长。", 1, 1440, nil},
-	"riskNetCcBan": {"CC 攻击联动封禁", "bool", "", "短窗口内多 IP 高频命中判定为 CC 时封禁相关来源。", nil, nil, nil},
-	"riskNetCcMinIps": {"CC 判定最少 IP 数", "num", "个", "窗口内至少这么多来源 IP 同时高频才判定 CC。", 2, 10, nil},
-	"riskNetCcMinHits": {"CC 判定最少命中", "num", "次", "窗口内单 IP 命中达到该次数才计入 CC 判定。", 3, 200, nil},
-	"riskNetCcWindowMin": {"CC 统计窗口", "num", "分钟", "CC 判定的统计窗口长度。", 1, 60, nil},
-	"riskNetCcBanMin": {"CC 联动封禁时长", "num", "分钟", "判定 CC 后相关来源的封禁时长。", 30, 1440, nil},
-	"riskOssMode": {"OSS 面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
-	"riskDlMode": {"下载面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
-	"riskMirrorMode": {"镜像面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
-	"riskSiteMode": {"全站代理面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
-	"riskWebMode": {"主站面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
-	"riskWwwMode": {"官网面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
-	"riskGeneralMode": {"通用面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
-	"riskNetCcMode": {"CC 面模式", "num", "", "0 仅记录 / 1 正常接管 / 2 高敏", 0, 2, nil},
+	"riskWebBan": {"主站 web 联动封禁", "bool", "", "主站静态页与接口的扫描器探测、敏感路径等达到阈值时封禁来源 IP。", nil, nil, nil},
+	"riskWebHits": {"主站 web 失败次数阈值", "num", "次", "主站扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskWebBanMin": {"主站 web 封禁时长", "num", "分钟", "主站面自动封禁的基础时长。", 1, 1440, nil},
+	"riskWwwBan": {"官网 www 联动封禁", "bool", "", "官网 www 的扫描器探测、敏感路径等达到阈值时封禁来源 IP。", nil, nil, nil},
+	"riskWwwHits": {"官网 www 失败次数阈值", "num", "次", "官网 www 扫描/探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskWwwBanMin": {"官网 www 封禁时长", "num", "分钟", "官网 www 自动封禁的基础时长。", 1, 1440, nil},
+	"riskGeneralBan": {"通用端口联动封禁", "bool", "", "RDP 3389 / 8443、AstrBot 6186、FRP 7000 等其余对外开放服务的异常探测达到阈值时封禁。", nil, nil, nil},
+	"riskGeneralHits": {"通用端口失败次数阈值", "num", "次", "通用端口异常探测在统计窗口内达到该次数即封禁。", 2, 500, nil},
+	"riskGeneralBanMin": {"通用端口封禁时长", "num", "分钟", "通用端口自动封禁的基础时长。", 1, 1440, nil},
+	"riskNetCcBan": {"CC 连坐封禁", "bool", "", "同网段多个来源动态证据达标时封禁该 CIDR。", nil, nil, nil},
+	"riskNetCcMinIps": {"CC 连坐最少来源 IP", "num", "个", "窗口内同网段至少这么多来源才触发 CC 连坐。", 2, 10, nil},
+	"riskNetCcMinHits": {"CC 连坐最少动态证据", "num", "次", "窗口内同网段累计动态证据达到该次数才触发 CC 连坐。", 3, 200, nil},
+	"riskNetCcWindowMin": {"CC 连坐统计窗口", "num", "分钟", "只统计最近这段时间内的动态证据。", 1, 60, nil},
+	"riskNetCcBanMin": {"CC 连坐封禁时长", "num", "分钟", "CC 连坐封禁网段的基础时长。", 30, 1440, nil},
+	"riskSshMode": {"SSH 登录接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskOssMode": {"OSS 中转接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskDlMode": {"下载加速接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskMirrorMode": {"gh-mirror 镜像接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskSiteMode": {"全站加速接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskWebMode": {"主站 web 接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskWwwMode": {"官网 www 接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskGeneralMode": {"通用端口接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"riskNetCcMode": {"CC 连坐接管模式", "num", "", "分面模式：0 仅记录，1 正常接管，2 高敏。", 0, 2, nil},
+	"licEnforce": {"授权闸门", "bool", "", "关闭时只记日志不拦截；打开后未授权的构建立即被拒绝。", nil, nil, nil},
+	"licEnforceAt": {"定时开闸时间", "iso", "", "到点后自动开闸，无需人工干预。留空表示不定时。", nil, nil, nil},
+	"licDays": {"激活有效期", "num", "天", "激活码换来的令牌有效期。", 1, 3650, nil},
+	"licOfficialDays": {"官方构建令牌有效期", "num", "天", "带构建签名的客户端自动换来的令牌有效期，缩短可加快密钥轮换的生效速度。", 1, 365, nil},
+	"licTryPerDay": {"每来源每日激活尝试", "num", "次", "防止离线爆破激活码。", 1, 1000, nil},
+	"licDeviceRegPerIpDay": {"每来源每日登记设备", "num", "台", "同一个 IP 每天最多让多少台「首次出现」的设备进入后台列表。", 1, 100000, nil},
+	"licTouchHours": {"设备活跃刷新间隔", "num", "小时", "同一设备多久刷新一次最近活跃时间，调小会让写入更频繁。", 1, 168, nil},
+	"licLegacyUntil": {"旧客户端豁免截止", "iso", "", "没有构建签名的老版本在此时间前不受闸门影响。留空表示不豁免。", nil, nil, nil},
+	"licBrowserStrict": {"网页端严格判定", "bool", "", "要求网页请求同时带齐 Fetch 元数据、来源白名单与正常浏览器 UA。站点被误伤时可临时关闭。", nil, nil, nil},
+	"licCodeMaxDevices": {"单个激活码可绑定设备数", "num", "台", "同一枚激活码最多换多少台设备的令牌，0 表示不限。重装同机不重复计数。", 0, 100, nil},
+	"admSessionHours": {"后台会话时长", "num", "小时", "登录后 Cookie 的有效期，过期需要重新登录。", 1, 168, nil},
+	"admLoginFailLimit": {"登录失败锁定阈值", "num", "次", "同一来源在窗口期内失败多少次后暂时禁止登录。", 1, 100, nil},
+	"admLoginFailWindowMin": {"登录失败统计窗口", "num", "分钟", "锁定时长与统计窗口一致，从最后一次失败开始算。", 1, 1440, nil},
 }
 
-// settingDefaults：每个设置键的出厂默认值（与 Node 版 SETTING_FIELDS 的 def 回退一致）。
-// 值的优先级：KV 覆盖 > 环境变量 > 这里的默认；GET 用它兜底，避免未改动项显示为空。
 var settingDefaults = map[string]any{
-	"dlDailyLimit": 25, "dlIpDailyCap": 0, "dlTicketMinutes": 15, "dlMode": "auto",
-	"submitMaxPerDay": 6, "submitMaxPending": 3, "submitRequireSource": true,
-	"echoMaxPerDay": 10, "echoMaxLen": 200, "feedbackMaxPerDay": 10,
-	"annTextMax": 100, "annTtlSec": 180, "annRateSec": 10, "annPairDeviceMax": 128, "annNewPairPerIpDay": 100,
-	"repDlTicketMin": 60, "repDlTicketDay": 1200, "repOssSignMin": 40, "repOssSignDay": 800,
-	"repMirrorSignMin": 40, "repMirrorSignDay": 800, "repSubmitMin": 6, "repSubmitDay": 30,
-	"repEchoMin": 20, "repEchoDay": 200, "repFeedbackMin": 10, "repFeedbackDay": 100,
-	"repActivateMin": 10, "repActivateDay": 60,
-	"licEnforce": false, "licEnforceAt": "", "licDays": 365, "licOfficialDays": 30,
-	"licTryPerDay": 30, "licDeviceRegPerIpDay": 500, "licTouchHours": 6,
-	"licLegacyUntil": "", "licBrowserStrict": true, "licCodeMaxDevices": 5,
-	"admSessionHours": 12, "admLoginFailLimit": 10, "admLoginFailWindowMin": 30,
-	"riskMlOn": true, "riskAutoBan": true, "riskMlAct": 0.9,
-	"riskBanBaseMin": 10, "riskBanMaxMin": 60, "riskAllowIps": "",
-	"riskSshBan": true, "riskSshHits": 8, "riskSshInvalidHits": 3, "riskSshBanMin": 60, "riskSshWindowMin": 15,
-	"riskBanMinHits": 3, "riskBanMinPaths": 2, "riskTrustHours": 24,
-	"riskActionLine": 70, "riskThrottleLine": 35, "riskMinEvidence": 2,
-	"riskOssBan": true, "riskOssHits": 4, "riskDlBan": true, "riskDlHits": 8,
-	"riskMirrorBan": true, "riskMirrorHits": 6, "riskSiteBan": true, "riskSiteHits": 6, "riskSiteCriticalHits": 2,
-	"riskDeviceLink": true, "riskLearnOn": true, "riskLearnMin": 20,
-	"riskWebBan": true, "riskWebHits": 6, "riskWebBanMin": 30,
-	"riskWwwBan": true, "riskWwwHits": 6, "riskWwwBanMin": 30,
-	"riskGeneralBan": true, "riskGeneralHits": 8, "riskGeneralBanMin": 60,
-	"riskNetCcBan": true, "riskNetCcMinIps": 4, "riskNetCcMinHits": 24, "riskNetCcWindowMin": 10, "riskNetCcBanMin": 180,
-	"riskSshMode": 1, "riskOssMode": 1, "riskDlMode": 1, "riskMirrorMode": 1, "riskSiteMode": 1,
-	"riskWebMode": 1, "riskWwwMode": 1, "riskGeneralMode": 1, "riskNetCcMode": 1,
+	"dlDailyLimit": 25,
+	"dlIpDailyCap": 0,
+	"dlTicketMinutes": 15,
+	"dlMode": "relay",
+	"signPerIpPerDay": 20,
+	"signGlobalPerDay": 3000,
+	"signGlobalGbPerDay": 20,
+	"submitMaxPerDay": 8,
+	"submitMaxPending": 3,
+	"submitRequireSource": true,
+	"echoMaxPerDay": 10,
+	"echoMaxLen": 200,
+	"feedbackMaxPerDay": 10,
+	"annTextMax": 100,
+	"annTtlSec": 180,
+	"annRateSec": 10,
+	"annPairDeviceMax": 128,
+	"annNewPairPerIpDay": 100,
+	"repDlTicketMin": 60,
+	"repDlTicketDay": 1200,
+	"repOssSignMin": 40,
+	"repOssSignDay": 800,
+	"repMirrorSignMin": 40,
+	"repMirrorSignDay": 800,
+	"repSubmitMin": 6,
+	"repSubmitDay": 30,
+	"repEchoMin": 20,
+	"repEchoDay": 200,
+	"repFeedbackMin": 10,
+	"repFeedbackDay": 100,
+	"repActivateMin": 10,
+	"repActivateDay": 60,
+	"riskMlOn": true,
+	"riskAutoBan": true,
+	"riskMlAct": 0.9,
+	"riskBanBaseMin": 10,
+	"riskBanMaxMin": 60,
+	"riskAllowIps": "",
+	"riskSshBan": true,
+	"riskSshHits": 8,
+	"riskSshInvalidHits": 3,
+	"riskSshBanMin": 60,
+	"riskSshWindowMin": 15,
+	"riskBanMinHits": 3,
+	"riskBanMinPaths": 2,
+	"riskTrustHours": 24,
+	"riskActionLine": 70,
+	"riskThrottleLine": 35,
+	"riskMinEvidence": 2,
+	"riskOssBan": true,
+	"riskOssHits": 4,
+	"riskDlBan": true,
+	"riskDlHits": 8,
+	"riskMirrorBan": true,
+	"riskMirrorHits": 6,
+	"riskSiteBan": true,
+	"riskSiteHits": 6,
+	"riskSiteCriticalHits": 2,
+	"riskDeviceLink": true,
+	"riskLearnOn": true,
+	"riskLearnMin": 20,
+	"riskWebBan": true,
+	"riskWebHits": 6,
+	"riskWebBanMin": 30,
+	"riskWwwBan": true,
+	"riskWwwHits": 6,
+	"riskWwwBanMin": 30,
+	"riskGeneralBan": true,
+	"riskGeneralHits": 8,
+	"riskGeneralBanMin": 60,
+	"riskNetCcBan": true,
+	"riskNetCcMinIps": 4,
+	"riskNetCcMinHits": 24,
+	"riskNetCcWindowMin": 10,
+	"riskNetCcBanMin": 180,
+	"riskSshMode": 1,
+	"riskOssMode": 1,
+	"riskDlMode": 1,
+	"riskMirrorMode": 1,
+	"riskSiteMode": 1,
+	"riskWebMode": 1,
+	"riskWwwMode": 1,
+	"riskGeneralMode": 1,
+	"riskNetCcMode": 1,
+	"licEnforce": false,
+	"licEnforceAt": "",
+	"licDays": 365,
+	"licOfficialDays": 30,
+	"licTryPerDay": 30,
+	"licDeviceRegPerIpDay": 500,
+	"licTouchHours": 6,
+	"licLegacyUntil": "",
+	"licBrowserStrict": false,
+	"licCodeMaxDevices": 5,
+	"admSessionHours": 12,
+	"admLoginFailLimit": 10,
+	"admLoginFailWindowMin": 30,
 }
-var riskSettingGroups = []struct {
-	ID, Title string
-	Keys      []string
-}{
-	{"download", "下载", []string{"dlDailyLimit", "dlIpDailyCap", "dlTicketMinutes", "dlMode"}},
-	{"submit", "投稿", []string{"submitMaxPerDay", "submitMaxPending", "submitRequireSource"}},
-	{"community", "社区", []string{"echoMaxPerDay", "echoMaxLen", "feedbackMaxPerDay"}},
-	{"announce", "公告", []string{"annTextMax", "annTtlSec", "annRateSec", "annPairDeviceMax", "annNewPairPerIpDay"}},
-	{"reputation", "信誉", []string{"repDlTicketMin", "repDlTicketDay", "repOssSignMin", "repOssSignDay", "repMirrorSignMin", "repMirrorSignDay", "repSubmitMin", "repSubmitDay", "repEchoMin", "repEchoDay", "repFeedbackMin", "repFeedbackDay", "repActivateMin", "repActivateDay"}},
-	{"license", "授权", []string{"licEnforce", "licEnforceAt", "licDays", "licOfficialDays", "licTryPerDay", "licDeviceRegPerIpDay", "licTouchHours", "licLegacyUntil", "licBrowserStrict", "licCodeMaxDevices"}},
-	{"admin", "管理", []string{"admSessionHours", "admLoginFailLimit", "admLoginFailWindowMin"}},
-	{"risk", "风控", []string{"riskMlOn", "riskAutoBan", "riskMlAct", "riskBanBaseMin", "riskBanMaxMin", "riskAllowIps", "riskSshBan", "riskSshHits", "riskSshInvalidHits", "riskSshBanMin", "riskSshWindowMin", "riskBanMinHits", "riskBanMinPaths", "riskTrustHours", "riskActionLine", "riskThrottleLine", "riskMinEvidence", "riskOssBan", "riskOssHits", "riskDlBan", "riskDlHits", "riskMirrorBan", "riskMirrorHits", "riskSiteBan", "riskSiteHits", "riskSiteCriticalHits", "riskDeviceLink", "riskLearnOn", "riskLearnMin",
-		"riskWebBan", "riskWebHits", "riskWebBanMin", "riskWwwBan", "riskWwwHits", "riskWwwBanMin",
-		"riskGeneralBan", "riskGeneralHits", "riskGeneralBanMin",
-		"riskNetCcBan", "riskNetCcMinIps", "riskNetCcMinHits", "riskNetCcWindowMin", "riskNetCcBanMin",
-		"riskSshMode", "riskOssMode", "riskDlMode", "riskMirrorMode", "riskSiteMode", "riskWebMode", "riskWwwMode", "riskGeneralMode", "riskNetCcMode"}},
+
+type settingGroupDef struct {
+	ID, Title, Hint string
+	Keys []string
+}
+
+var riskSettingGroups = []settingGroupDef{
+	{ID: "download", Title: "下载与分发", Hint: "下载票据、上传签名与流量配额", Keys: []string{"dlDailyLimit", "dlIpDailyCap", "dlTicketMinutes", "dlMode", "signPerIpPerDay", "signGlobalPerDay", "signGlobalGbPerDay"}},
+	{ID: "submit", Title: "投稿与审核", Hint: "软件投稿的频次与待审上限", Keys: []string{"submitMaxPerDay", "submitMaxPending", "submitRequireSource"}},
+	{ID: "community", Title: "社区内容", Hint: "回声洞与反馈的每日额度，两者都会在 GitHub 仓库落提交", Keys: []string{"echoMaxPerDay", "echoMaxLen", "feedbackMaxPerDay"}},
+	{ID: "announce", Title: "教室喊话", Hint: "文本长度、在线注册表规模与限频", Keys: []string{"annTextMax", "annTtlSec", "annRateSec", "annPairDeviceMax", "annNewPairPerIpDay"}},
+	{ID: "reputation", Title: "设备信誉", Hint: "按设备码计的上限：超限 429，封禁优先", Keys: []string{"repDlTicketMin", "repDlTicketDay", "repOssSignMin", "repOssSignDay", "repMirrorSignMin", "repMirrorSignDay", "repSubmitMin", "repSubmitDay", "repEchoMin", "repEchoDay", "repFeedbackMin", "repFeedbackDay", "repActivateMin", "repActivateDay"}},
+	{ID: "risk", Title: "风险模型", Hint: "模型推理、自动封禁、IP 白名单与 SSH 联动", Keys: []string{"riskMlOn", "riskAutoBan", "riskMlAct", "riskBanBaseMin", "riskBanMaxMin", "riskAllowIps", "riskSshBan", "riskSshHits", "riskSshInvalidHits", "riskSshBanMin", "riskSshWindowMin", "riskBanMinHits", "riskBanMinPaths", "riskTrustHours", "riskActionLine", "riskThrottleLine", "riskMinEvidence", "riskOssBan", "riskOssHits", "riskDlBan", "riskDlHits", "riskMirrorBan", "riskMirrorHits", "riskSiteBan", "riskSiteHits", "riskSiteCriticalHits", "riskDeviceLink", "riskLearnOn", "riskLearnMin", "riskWebBan", "riskWebHits", "riskWebBanMin", "riskWwwBan", "riskWwwHits", "riskWwwBanMin", "riskGeneralBan", "riskGeneralHits", "riskGeneralBanMin", "riskNetCcBan", "riskNetCcMinIps", "riskNetCcMinHits", "riskNetCcWindowMin", "riskNetCcBanMin", "riskSshMode", "riskOssMode", "riskDlMode", "riskMirrorMode", "riskSiteMode", "riskWebMode", "riskWwwMode", "riskGeneralMode", "riskNetCcMode"}},
+	{ID: "license", Title: "授权与激活", Hint: "激活有效期、授权闸门与设备登记", Keys: []string{"licEnforce", "licEnforceAt", "licDays", "licOfficialDays", "licTryPerDay", "licDeviceRegPerIpDay", "licTouchHours", "licLegacyUntil", "licBrowserStrict", "licCodeMaxDevices"}},
+	{ID: "admin", Title: "后台与安全", Hint: "会话时长、登录失败锁定", Keys: []string{"admSessionHours", "admLoginFailLimit", "admLoginFailWindowMin"}},
+}
+
+func riskAsFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case json.Number:
+		f, _ := x.Float64()
+		return f, true
+	}
+	return 0, false
+}
+
+func riskValuesEqual(a, b any) bool {
+	if na, ok := riskAsFloat(a); ok {
+		if nb, ok := riskAsFloat(b); ok {
+			return na == nb
+		}
+	}
+	if ba, ok := riskCoerceBool(a); ok {
+		if bb, ok := riskCoerceBool(b); ok {
+			return ba == bb
+		}
+	}
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return riskStr(a) == riskStr(b)
+}
+
+func riskCoerceBool(raw any) (bool, bool) {
+	switch v := raw.(type) {
+	case bool:
+		return v, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1":
+			return true, true
+		case "false", "0":
+			return false, true
+		}
+	case float64:
+		if v == 1 {
+			return true, true
+		}
+		if v == 0 {
+			return false, true
+		}
+	case int:
+		if v == 1 {
+			return true, true
+		}
+		if v == 0 {
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func riskTruncRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+func riskSettingCoerce(key string, raw any) (any, string) {
+	mt, ok := settingMeta[key]
+	if !ok {
+		return nil, "未知参数"
+	}
+	switch mt.typ {
+	case "bool":
+		if b, ok := riskCoerceBool(raw); ok {
+			return b, ""
+		}
+		return nil, "只能是开或关"
+	case "num":
+		var n float64
+		switch v := raw.(type) {
+		case float64:
+			n = v
+		case int:
+			n = float64(v)
+		case int64:
+			n = float64(v)
+		case string:
+			f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			if err != nil {
+				return nil, "需要一个数字"
+			}
+			n = f
+		default:
+			return nil, "需要一个数字"
+		}
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, "需要一个数字"
+		}
+		n = math.Round(n*1000) / 1000
+		if mt.min != nil {
+			if f := riskNum(mt.min, math.Inf(1)); n < f {
+				return nil, fmt.Sprintf("不能小于 %v", mt.min)
+			}
+		}
+		if mt.max != nil {
+			if f := riskNum(mt.max, math.Inf(-1)); n > f {
+				return nil, fmt.Sprintf("不能大于 %v", mt.max)
+			}
+		}
+		return n, ""
+	case "enum":
+		s := strings.ToLower(strings.TrimSpace(riskStr(raw)))
+		for _, opt := range mt.options {
+			if opt == s {
+				return s, ""
+			}
+		}
+		return nil, "取值不在允许范围内"
+	case "ips":
+		s := strings.TrimSpace(riskStr(raw))
+		if len(s) > 512 {
+			return nil, "IP 列表太长了"
+		}
+		parts := []string{}
+		for _, part := range strings.Split(s, ",") {
+			p := strings.TrimSpace(part)
+			if p == "" {
+				continue
+			}
+			if slash := strings.Index(p, "/"); slash >= 0 {
+				base, bits := p[:slash], p[slash+1:]
+				ip := net.ParseIP(base)
+				b, err := strconv.Atoi(bits)
+				if ip == nil || ip.To4() == nil || err != nil || b < 0 || b > 32 {
+					return nil, "CIDR 格式不正确：" + riskTruncRunes(p, 32)
+				}
+			} else if net.ParseIP(p) == nil {
+				okv6 := strings.Contains(p, ":") && len(p) >= 3 && len(p) <= 64 && regexp.MustCompile(`^[0-9a-fA-F:.]+$`).MatchString(p)
+				if !okv6 {
+					return nil, "IP 格式不正确：" + riskTruncRunes(p, 32)
+				}
+			}
+			parts = append(parts, p)
+		}
+		return strings.Join(parts, ","), ""
+	}
+	s := strings.TrimSpace(riskStr(raw))
+	if len(s) > 64 {
+		return nil, "太长了"
+	}
+	if mt.typ == "iso" {
+		if s == "" {
+			return "", ""
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.UTC().Format("2006-01-02T15:04:05.000Z"), ""
+		}
+		return nil, "需要形如 2026-12-02T00:00:00Z 的时间"
+	}
+	return s, ""
+}
+
+func riskValidOverridesMap(a *App) map[string]any {
+	out := map[string]any{}
+	if a == nil || a.KV == nil {
+		return out
+	}
+	rec := riskKvJson(a.KV, "cfg:settings")
+	if rec == nil {
+		return out
+	}
+	raw := riskMap(rec["v"])
+	if raw == nil {
+		return out
+	}
+	for k, v := range raw {
+		if _, ok := settingMeta[k]; !ok {
+			continue
+		}
+		if cv, msg := riskSettingCoerce(k, v); msg == "" {
+			out[k] = cv
+		}
+	}
+	return out
 }
 
 func (a *App) handleAdminSettingsGet(c *RequestContext) {
@@ -2532,58 +3129,42 @@ func (a *App) handleAdminSettingsGet(c *RequestContext) {
 		return
 	}
 	S := riskSettingsOf(a)
-	overrides := map[string]any{}
-	if a.KV != nil {
-		if rec := riskKvJson(a.KV, "cfg:settings"); rec != nil {
-			if v := riskMap(rec["v"]); v != nil {
-				overrides = v
-			}
-		}
-	}
+	overrides := riskValidOverridesMap(a)
 	groups := []any{}
 	for _, g := range riskSettingGroups {
 		fields := []any{}
 		for _, key := range g.Keys {
 			_, overridden := overrides[key]
+			dv := settingDefaults[key]
 			value := riskSetting(S, key, nil)
-			defAny := any(a.Cfg.Get(key, ""))
-			if dv, ok := settingDefaults[key]; ok {
-				if defAny == "" {
-					defAny = dv
-				}
-				if value == nil || value == "" {
-					value = dv
-				}
-			}
 			if value == nil {
-				value = ""
+				value = dv
 			}
 			fm := map[string]any{
-				"key": key, "label": key, "type": "text", "unit": "", "min": nil, "max": nil,
-				"options": nil, "hint": "", "value": value, "def": defAny, "overridden": overridden,
+				"key": key, "label": key, "type": "text", "unit": "",
+				"options": nil, "hint": "", "value": value, "def": dv, "overridden": overridden,
 			}
 			if mt, mok := settingMeta[key]; mok {
 				fm["label"], fm["type"], fm["unit"] = mt.label, mt.typ, mt.unit
-				fm["min"], fm["max"], fm["options"], fm["hint"] = mt.min, mt.max, mt.options, mt.hint
+				fm["options"], fm["hint"] = mt.options, mt.hint
+				if mt.min != nil {
+					fm["min"] = mt.min
+				}
+				if mt.max != nil {
+					fm["max"] = mt.max
+				}
 			}
 			fields = append(fields, fm)
 		}
-		groups = append(groups, map[string]any{"id": g.ID, "title": g.Title, "fields": fields})
+		groups = append(groups, map[string]any{"id": g.ID, "title": g.Title, "hint": g.Hint, "fields": fields})
 	}
-	audit := []any{}
+	audit := riskAuditItems(a.KV, 60)
 	updatedAt := int64(0)
 	updatedBy := ""
 	if a.KV != nil {
 		if rec := riskKvJson(a.KV, "cfg:settings"); rec != nil {
 			updatedAt = int64(riskNum(rec["at"], 0))
 			updatedBy = riskStr(rec["by"])
-		}
-		items := riskSlice(riskKvJson(a.KV, "cfg:audit")["items"])
-		for i, v := range items {
-			if i >= 60 {
-				break
-			}
-			audit = append(audit, v)
 		}
 	}
 	admJson(c.W, http.StatusOK, map[string]any{
@@ -2614,32 +3195,63 @@ func (a *App) handleAdminSettingsSave(c *RequestContext) {
 			}
 		}
 	}
+	S := riskSettingsOf(a)
 	errors := map[string]string{}
 	changes := []any{}
 	if patch, ok := body["patch"].(map[string]any); ok {
-		for key, value := range patch {
-			if !riskSettingKeySet[key] {
+		for key, raw := range patch {
+			field, exists := settingMeta[key]
+			if !exists {
 				errors[key] = "未知参数"
 				continue
 			}
-			next[key] = value
-			changes = append(changes, map[string]any{"key": key, "from": nil, "to": value})
+			val, msg := riskSettingCoerce(key, raw)
+			if msg != "" {
+				errors[key] = msg
+				continue
+			}
+			before := riskSetting(S, key, settingDefaults[key])
+			if riskValuesEqual(before, val) {
+				continue
+			}
+			changes = append(changes, map[string]any{"key": key, "label": field.label, "from": before, "to": val})
+			next[key] = val
 		}
 	}
 	if reset, ok := body["reset"]; ok {
 		if reset == true {
-			for _, key := range riskSettingKeys {
-				if _, exists := next[key]; exists {
-					delete(next, key)
-					changes = append(changes, map[string]any{"key": key, "reset": true})
+			keys := make([]string, 0, len(next))
+			for k := range next {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				field, exists := settingMeta[key]
+				if !exists {
+					continue
+				}
+				before := riskSetting(S, key, settingDefaults[key])
+				delete(next, key)
+				def := settingDefaults[key]
+				if !riskValuesEqual(before, def) {
+					changes = append(changes, map[string]any{"key": key, "label": field.label, "from": before, "to": def, "reset": true})
 				}
 			}
 		} else if arr, ok := reset.([]any); ok {
 			for _, v := range arr {
 				key := riskStr(v)
-				if _, exists := next[key]; exists {
-					delete(next, key)
-					changes = append(changes, map[string]any{"key": key, "reset": true})
+				field, exists := settingMeta[key]
+				if !exists {
+					continue
+				}
+				if _, has := next[key]; !has {
+					continue
+				}
+				before := riskSetting(S, key, settingDefaults[key])
+				delete(next, key)
+				def := settingDefaults[key]
+				if !riskValuesEqual(before, def) {
+					changes = append(changes, map[string]any{"key": key, "label": field.label, "from": before, "to": def, "reset": true})
 				}
 			}
 		}
@@ -2661,22 +3273,13 @@ func (a *App) handleAdminSettingsSave(c *RequestContext) {
 }
 
 func (a *App) handleAdminAudit(c *RequestContext) {
-	_, _, done := riskAdmAuthorize(a, c, admModeSessionOnly)
-	if done {
+	if _, _, done := riskAdmAuthorize(a, c, admModeSessionOnly); done {
 		return
 	}
 	if riskAdmNeedKV(c) {
 		return
 	}
-	items := riskSlice(riskKvJson(a.KV, "cfg:audit")["items"])
-	out := []any{}
-	for i, v := range items {
-		if i >= 300 {
-			break
-		}
-		out = append(out, v)
-	}
-	admJson(c.W, http.StatusOK, map[string]any{"ok": true, "audit": out}, nil)
+	admJson(c.W, http.StatusOK, map[string]any{"ok": true, "audit": riskAuditItems(a.KV, 300)}, nil)
 }
 
 // keep imports referenced

@@ -101,6 +101,24 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleAnnouncePoll(c)
 	case c.Path == "/api/announce/list" && c.Method == http.MethodGet:
 		a.handleAnnounceList(c)
+	case c.Path == "/api/pair/create" && c.Method == http.MethodPost:
+		a.handlePairCreate(c)
+	case c.Path == "/api/pair/refresh" && c.Method == http.MethodPost:
+		a.handlePairRefresh(c)
+	case c.Path == "/api/pair/lookup" && c.Method == http.MethodGet:
+		a.handlePairLookup(c)
+	case c.Path == "/api/pair/applies" && c.Method == http.MethodGet:
+		a.handlePairApplies(c)
+	case c.Path == "/api/remote/exec" && c.Method == http.MethodPost:
+		a.handleRemoteExec(c)
+	case c.Path == "/api/remote/poll" && c.Method == http.MethodGet:
+		a.handleRemotePoll(c)
+	case c.Path == "/api/remote/result" && c.Method == http.MethodPost:
+		a.handleRemoteResult(c)
+	case c.Path == "/api/remote/check" && c.Method == http.MethodGet:
+		a.handleRemoteCheck(c)
+	case c.Path == "/api/remote/status" && c.Method == http.MethodGet:
+		a.handleRemoteStatus(c)
 	default:
 		a.jsonResponse(c, http.StatusNotFound, errBody("Not Found"))
 	}

@@ -33,7 +33,7 @@ const (
 )
 
 var (
-	annPairCodeRE = regexp.MustCompile(`^\d{6}$`)
+	annPairCodeRE = regexp.MustCompile(`^\d{6,8}$`)
 	annDeviceRE   = regexp.MustCompile(`(?i)^[0-9a-f]{16,64}$`)
 )
 
