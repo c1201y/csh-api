@@ -474,7 +474,7 @@ func (a *App) handleAnnounceSend(c *RequestContext) {
 		}
 	}
 	id := annUnixMilliBase36() + "-" + annRandomSuffix()
-	src := sha256Hex(c.IP + "|" + c.Device)[:24]
+	src := sha256Hex(c.IP)[:24]
 	p := map[string]any{
 		"op": "ann-send", "pairCode": pairCode, "text": text, "from": from,
 		"duration": duration, "id": id, "src": src,

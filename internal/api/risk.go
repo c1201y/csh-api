@@ -132,23 +132,23 @@ func riskSetting(S map[string]any, key string, def any) any {
 // ============================================================================
 
 type riskCfg struct {
-	On, MlOn, SshOn, LearnOn, NetOn                         bool
-	OssOn, DlOn, MirrorOn, SiteOn, DeviceLink               bool
-	MlAct                                                  float64
-	BaseMin, MaxMin, SshHits, SshInvalidHits, SshMin        int
-	SshWindowMs                                            int64
-	Allow                                                  []string
-	MinHits, MinPaths, TrustHours, MarkLine, ThrottleLine   int
-	ActionLine, MinEvidence                                 int
-	OssHits, DlHits, MirrorHits, SiteHits, SiteCriticalHits int
-	OssBanMin, DlBanMin, MirrorBanMin, SiteBanMin           int
+	On, MlOn, SshOn, LearnOn, NetOn                          bool
+	OssOn, DlOn, MirrorOn, SiteOn, DeviceLink                bool
+	MlAct                                                    float64
+	BaseMin, MaxMin, SshHits, SshInvalidHits, SshMin         int
+	SshWindowMs                                              int64
+	Allow                                                    []string
+	MinHits, MinPaths, TrustHours, MarkLine, ThrottleLine    int
+	ActionLine, MinEvidence                                  int
+	OssHits, DlHits, MirrorHits, SiteHits, SiteCriticalHits  int
+	OssBanMin, DlBanMin, MirrorBanMin, SiteBanMin            int
 	LearnMin, NetMinIps, NetMinHits, NetWindowMin, NetBanMin int
 	// ECS newer risk surfaces & modes
-	WebOn, WwwOn, GeneralOn, NetCcOn                        bool
-	WebHits, WwwHits, GeneralHits                            int
-	WebBanMin, WwwBanMin, GeneralBanMin                      int
-	NetCcMinIps, NetCcMinHits, NetCcWindowMin, NetCcBanMin   int
-	Modes                                                    map[string]string
+	WebOn, WwwOn, GeneralOn, NetCcOn                       bool
+	WebHits, WwwHits, GeneralHits                          int
+	WebBanMin, WwwBanMin, GeneralBanMin                    int
+	NetCcMinIps, NetCcMinHits, NetCcWindowMin, NetCcBanMin int
+	Modes                                                  map[string]string
 }
 
 func riskPickNum(S map[string]any, key string, def, min, max float64) float64 {
@@ -248,20 +248,24 @@ func riskAutoBanCfg(a *App, S map[string]any) *riskCfg {
 	c.NetCcBanMin = int(riskPickNum(S, "riskNetCcBanMin", riskEnvNum(cfg, "CSH_RISK_NET_CC_BAN_MIN", 180, 30, 1440), 30, 1440))
 	modeName := func(v any) string {
 		n := int(riskNum(v, 1))
-		if n == 2 { return "high" }
-		if n == 0 { return "record" }
+		if n == 2 {
+			return "high"
+		}
+		if n == 0 {
+			return "record"
+		}
 		return "normal"
 	}
 	c.Modes = map[string]string{
-		"ssh": modeName(riskSetting(S, "riskSshMode", 1)),
-		"oss": modeName(riskSetting(S, "riskOssMode", 1)),
+		"ssh":      modeName(riskSetting(S, "riskSshMode", 1)),
+		"oss":      modeName(riskSetting(S, "riskOssMode", 1)),
 		"download": modeName(riskSetting(S, "riskDlMode", 1)),
-		"mirror": modeName(riskSetting(S, "riskMirrorMode", 1)),
-		"site": modeName(riskSetting(S, "riskSiteMode", 1)),
-		"web": modeName(riskSetting(S, "riskWebMode", 1)),
-		"www": modeName(riskSetting(S, "riskWwwMode", 1)),
-		"general": modeName(riskSetting(S, "riskGeneralMode", 1)),
-		"netCc": modeName(riskSetting(S, "riskNetCcMode", 1)),
+		"mirror":   modeName(riskSetting(S, "riskMirrorMode", 1)),
+		"site":     modeName(riskSetting(S, "riskSiteMode", 1)),
+		"web":      modeName(riskSetting(S, "riskWebMode", 1)),
+		"www":      modeName(riskSetting(S, "riskWwwMode", 1)),
+		"general":  modeName(riskSetting(S, "riskGeneralMode", 1)),
+		"netCc":    modeName(riskSetting(S, "riskNetCcMode", 1)),
 	}
 	return c
 }
@@ -386,13 +390,13 @@ func riskIpHash(ip string) string {
 // ============================================================================
 
 var (
-	riskProbeRe = regexp.MustCompile(`(?i)(?:^|/)(?:\.env|\.git|\.svn|\.hg|\.aws|\.ssh|wp-admin|wp-login|wp-content|phpmyadmin|xmlrpc\.php|cgi-bin|actuator|solr|console|boaform|hnap1|vendor/phpunit|server-status|docker\.sock)(?:/|$|\.)|(?:^|/)\.\.(?:/|$)|%2e%2e|etc/passwd|proc/self/environ`)
-	riskCriticalRe = regexp.MustCompile(`(?i)(?:^|/)(?:\.aws/(?:credentials|config)|\.git/(?:config|credentials)|\.git-credentials|\.docker/config\.json|\.npmrc|\.netrc|\.pypirc|\.cargo/credentials(?:\.toml)?|\.env(?:\.[a-z0-9]+)?|id_rsa|\.ssh/(?:id_rsa|id_ed25519|config)|\.azure/accessTokens\.json|\.config/containers/auth\.json|\.codex/auth\.json|\.claude/\.credentials\.json|\.continue/config\.json|\.vscode/mcp\.json|\.cursor/mcp\.json|\.mcp\.json|credentials\.json|firebaseServiceAccountKey\.json|terraform\.tfstate|secret\.ya?ml|\.htpasswd)(?:/|$|\.)`)
-	riskInjectRe = regexp.MustCompile(`(?i)(?:union(?:\s|\+|%20)+(?:all(?:\s|\+|%20)+)?select\b|information_schema|sleep\s*\(|benchmark\s*\(|<script|onerror\s*=|javascript:|\bselect\b.+\bfrom\b|\bdrop\s+table\b|\bor\s+1\s*=\s*1\b)`)
-	riskScannerUaRe = regexp.MustCompile(`(?i)sqlmap|nikto|nmap|masscan|zgrab|acunetix|nessus|openvas|dirbuster|dirsearch|gobuster|ffuf|wpscan|hydra|medusa|ncrack`)
-	riskHeadlessUaRe = regexp.MustCompile(`(?i)headlesschrome|phantomjs|puppeteer|playwright|selenium|scrapy`)
-	riskScriptUaRe = regexp.MustCompile(`(?i)curl/|wget/|python-requests|python-urllib|go-http-client|java/|okhttp|libwww|httpclient|axios/|node-fetch`)
-	riskBotUaRe = regexp.MustCompile(`(?i)semrushbot|ahrefsbot|mj12bot|petalbot|bytespider|dotbot|blexbot|serpstatbot`)
+	riskProbeRe          = regexp.MustCompile(`(?i)(?:^|/)(?:\.env|\.git|\.svn|\.hg|\.aws|\.ssh|wp-admin|wp-login|wp-content|phpmyadmin|xmlrpc\.php|cgi-bin|actuator|solr|console|boaform|hnap1|vendor/phpunit|server-status|docker\.sock)(?:/|$|\.)|(?:^|/)\.\.(?:/|$)|%2e%2e|etc/passwd|proc/self/environ`)
+	riskCriticalRe       = regexp.MustCompile(`(?i)(?:^|/)(?:\.aws/(?:credentials|config)|\.git/(?:config|credentials)|\.git-credentials|\.docker/config\.json|\.npmrc|\.netrc|\.pypirc|\.cargo/credentials(?:\.toml)?|\.env(?:\.[a-z0-9]+)?|id_rsa|\.ssh/(?:id_rsa|id_ed25519|config)|\.azure/accessTokens\.json|\.config/containers/auth\.json|\.codex/auth\.json|\.claude/\.credentials\.json|\.continue/config\.json|\.vscode/mcp\.json|\.cursor/mcp\.json|\.mcp\.json|credentials\.json|firebaseServiceAccountKey\.json|terraform\.tfstate|secret\.ya?ml|\.htpasswd)(?:/|$|\.)`)
+	riskInjectRe         = regexp.MustCompile(`(?i)(?:union(?:\s|\+|%20)+(?:all(?:\s|\+|%20)+)?select\b|information_schema|sleep\s*\(|benchmark\s*\(|<script|onerror\s*=|javascript:|\bselect\b.+\bfrom\b|\bdrop\s+table\b|\bor\s+1\s*=\s*1\b)`)
+	riskScannerUaRe      = regexp.MustCompile(`(?i)sqlmap|nikto|nmap|masscan|zgrab|acunetix|nessus|openvas|dirbuster|dirsearch|gobuster|ffuf|wpscan|hydra|medusa|ncrack`)
+	riskHeadlessUaRe     = regexp.MustCompile(`(?i)headlesschrome|phantomjs|puppeteer|playwright|selenium|scrapy`)
+	riskScriptUaRe       = regexp.MustCompile(`(?i)curl/|wget/|python-requests|python-urllib|go-http-client|java/|okhttp|libwww|httpclient|axios/|node-fetch`)
+	riskBotUaRe          = regexp.MustCompile(`(?i)semrushbot|ahrefsbot|mj12bot|petalbot|bytespider|dotbot|blexbot|serpstatbot`)
 	riskInternalTargetRe = regexp.MustCompile(`(?i)(?:^|[/@:])(?:127\.0\.0\.1|localhost|0\.0\.0\.0|169\.254\.169\.254|10\.\d|192\.168\.\d|172\.(?:1[6-9]|2\d|3[01])\.|\[::1\])|(?:^|/)\.\.(?:/|$)`)
 )
 
@@ -548,7 +552,7 @@ func riskUaSignal(ua string) map[string]string {
 func riskMethodSignal(method string) map[string]string {
 	m := strings.ToUpper(method)
 	switch m {
-	case "GET", "HEAD", "POST", "OPTIONS":
+	case "GET", "HEAD", "POST", "PUT", "OPTIONS":
 		return map[string]string{}
 	}
 	return map[string]string{"bad_method": m[:min(40, len(m))]}
@@ -731,10 +735,10 @@ func riskSignalsOf(r *http.Request, u *url.URL) map[string]string {
 // ============================================================================
 
 const (
-	riskHalfMs      = 30 * 60 * 1000
-	riskHistHalfMs  = 3 * 24 * 3600 * 1000
-	riskTtlMs       = 7 * 24 * 3600 * 1000
-	riskWriteGapMs  = 30000
+	riskHalfMs     = 30 * 60 * 1000
+	riskHistHalfMs = 3 * 24 * 3600 * 1000
+	riskTtlMs      = 7 * 24 * 3600 * 1000
+	riskWriteGapMs = 30000
 )
 
 func riskFreshScore(rec map[string]any, now int64) int {
@@ -1063,7 +1067,7 @@ func riskSummary(rec map[string]any, a *App) map[string]any {
 	return map[string]any{
 		"s": s, "level": riskLevelOf(s), "ls": live, "at": int64(riskNum(rec["at"], 0)),
 		"hits": riskInt(rec["hits"], 0), "ip": riskStr(rec["ip"]), "hs": hist,
-		"hat": int64(riskNum(rec["hat"], 0)),
+		"hat":     int64(riskNum(rec["hat"], 0)),
 		"reasons": riskReasons(rec, false), "histReasons": riskHistReasons(rec, false),
 	}
 }
@@ -1208,14 +1212,14 @@ func riskDeviceIdOf(r *http.Request) string {
 // ============================================================================
 
 const (
-	riskModelKey    = "lic:risk:model"
-	riskModelPrev   = "lic:risk:model:prev"
-	riskLearnKey    = "lic:risk:model:train"
-	riskLearnLock   = "lic:risk:learn:lock"
-	riskMlFeature   = "risk-request-v3"
-	riskMlDimMax    = 4096
-	riskMlCacheMs   = 60000
-	riskMlRetryMs   = 300000
+	riskModelKey  = "lic:risk:model"
+	riskModelPrev = "lic:risk:model:prev"
+	riskLearnKey  = "lic:risk:model:train"
+	riskLearnLock = "lic:risk:learn:lock"
+	riskMlFeature = "risk-request-v3"
+	riskMlDimMax  = 4096
+	riskMlCacheMs = 60000
+	riskMlRetryMs = 300000
 )
 
 type riskMlModel struct {
@@ -1234,10 +1238,10 @@ type riskMlModel struct {
 }
 
 var (
-	riskMlMu       sync.Mutex
-	riskMlCached   *riskMlModel
-	riskMlCachedAt int64
-	riskMlFailedAt int64
+	riskMlMu        sync.Mutex
+	riskMlCached    *riskMlModel
+	riskMlCachedAt  int64
+	riskMlFailedAt  int64
 	riskMlRuntimeOn = true
 )
 
@@ -2115,16 +2119,16 @@ func riskIpTrustList(a *App) []any {
 // ============================================================================
 
 type riskBanOpts struct {
-	Manual    bool
-	Minutes   int
-	FixedMin  int
-	Score     int
-	Signals   []string
-	Reason    string
-	Src       string
-	By        string
-	Devices   []string
-	Audit     bool
+	Manual   bool
+	Minutes  int
+	FixedMin int
+	Score    int
+	Signals  []string
+	Reason   string
+	Src      string
+	By       string
+	Devices  []string
+	Audit    bool
 }
 
 var (
@@ -2213,7 +2217,7 @@ func riskIpBanApply(a *App, ip string, opts riskBanOpts, cfg *riskCfg) map[strin
 	}
 	rec := map[string]any{
 		"at": now, "until": until, "ip": ip, "reason": reason,
-		"s": int(math.Min(100, math.Max(0, math.Round(float64(opts.Score))))),
+		"s":   int(math.Min(100, math.Max(0, math.Round(float64(opts.Score))))),
 		"sig": sigs, "lv": lv, "src": src, "by": by, "dev": devs,
 	}
 	if until > 0 {

@@ -45,21 +45,21 @@ const (
 )
 
 var (
-	dlIDRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	dlPlatformKeyRe  = regexp.MustCompile(`(?i)^[a-z0-9][a-z0-9.-]{0,30}$`)
-	dlAppIDRe        = regexp.MustCompile(`^[a-z0-9-]{1,60}$`)
-	dlURLSchemeRe    = regexp.MustCompile(`(?i)^([a-z][a-z0-9+.-]*):`)
-	dlHTTPRe         = regexp.MustCompile(`(?i)^https?://`)
-	dlDeviceOkRe     = regexp.MustCompile(`(?i)^[0-9a-f]{16,64}$`)
-	dlDangerRe       = regexp.MustCompile("[\x00-\x1f\x7f\\\\]")
-	dlPreviewBadRe   = regexp.MustCompile("[\x00-\x1f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\\\\?#]")
-	dlFileNameBadRe  = regexp.MustCompile("[\x00-\x1f\x7f\\\\:*?\"<>|]+")
-	dlHexStripRe     = regexp.MustCompile(`(?i)[^0-9a-f]`)
-	dlSpaceRe        = regexp.MustCompile(`\s+`)
-	dlNewlinesRe     = regexp.MustCompile(`\n{3,}`)
-	dlControlRe      = regexp.MustCompile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-	dlInvisibleRe    = regexp.MustCompile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
-	dlCRRe           = regexp.MustCompile(`\r\n?`)
+	dlIDRe          = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	dlPlatformKeyRe = regexp.MustCompile(`(?i)^[a-z0-9][a-z0-9.-]{0,30}$`)
+	dlAppIDRe       = regexp.MustCompile(`^[a-z0-9-]{1,60}$`)
+	dlURLSchemeRe   = regexp.MustCompile(`(?i)^([a-z][a-z0-9+.-]*):`)
+	dlHTTPRe        = regexp.MustCompile(`(?i)^https?://`)
+	dlDeviceOkRe    = regexp.MustCompile(`(?i)^[0-9a-f]{16,64}$`)
+	dlDangerRe      = regexp.MustCompile("[\x00-\x1f\x7f\\\\]")
+	dlPreviewBadRe  = regexp.MustCompile("[\x00-\x1f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\\\\?#]")
+	dlFileNameBadRe = regexp.MustCompile("[\x00-\x1f\x7f\\\\:*?\"<>|]+")
+	dlHexStripRe    = regexp.MustCompile(`(?i)[^0-9a-f]`)
+	dlSpaceRe       = regexp.MustCompile(`\s+`)
+	dlNewlinesRe    = regexp.MustCompile(`\n{3,}`)
+	dlControlRe     = regexp.MustCompile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+	dlInvisibleRe   = regexp.MustCompile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+	dlCRRe          = regexp.MustCompile(`\r\n?`)
 )
 
 // ---- small value helpers ------------------------------------------------
@@ -411,19 +411,19 @@ func dlSettingsOf(app *App) map[string]any {
 
 	cfg := app.Cfg
 	values := map[string]any{
-		"dlDailyLimit":       dlPickNum(nil, cfg.Get("DL_DAILY_LIMIT", ""), dlDefaultDaily),
-		"dlIpDailyCap":       float64(0),
-		"dlTicketMinutes":    float64(15),
-		"dlMode":             strings.ToLower(cfg.Get("DL_MODE", "auto")),
-		"signPerIpPerDay":    dlPickNum(nil, cfg.Get("SIGN_PER_IP_PER_DAY", ""), 20),
-		"signGlobalPerDay":   dlPickNum(nil, cfg.Get("SIGN_GLOBAL_PER_DAY", ""), 3000),
-		"signGlobalGbPerDay": math.Round(dlPickNum(nil, cfg.Get("SIGN_GLOBAL_BYTES_PER_DAY", ""), float64(20*1024*1024*1024))/float64(1024*1024*1024)),
-		"submitMaxPerDay":    dlPickNum(nil, cfg.Get("SUBMIT_MAX_PER_DAY", ""), 8),
-		"submitMaxPending":   dlPickNum(nil, cfg.Get("SUBMIT_MAX_PENDING", ""), 3),
+		"dlDailyLimit":        dlPickNum(nil, cfg.Get("DL_DAILY_LIMIT", ""), dlDefaultDaily),
+		"dlIpDailyCap":        float64(0),
+		"dlTicketMinutes":     float64(15),
+		"dlMode":              strings.ToLower(cfg.Get("DL_MODE", "auto")),
+		"signPerIpPerDay":     dlPickNum(nil, cfg.Get("SIGN_PER_IP_PER_DAY", ""), 20),
+		"signGlobalPerDay":    dlPickNum(nil, cfg.Get("SIGN_GLOBAL_PER_DAY", ""), 3000),
+		"signGlobalGbPerDay":  math.Round(dlPickNum(nil, cfg.Get("SIGN_GLOBAL_BYTES_PER_DAY", ""), float64(20*1024*1024*1024)) / float64(1024*1024*1024)),
+		"submitMaxPerDay":     dlPickNum(nil, cfg.Get("SUBMIT_MAX_PER_DAY", ""), 8),
+		"submitMaxPending":    dlPickNum(nil, cfg.Get("SUBMIT_MAX_PENDING", ""), 3),
 		"submitRequireSource": dlPickBool(nil, cfg.Get("SUBMIT_REQUIRE_SOURCE", ""), true),
-		"echoMaxPerDay":      float64(10),
-		"echoMaxLen":         float64(200),
-		"feedbackMaxPerDay":  float64(10),
+		"echoMaxPerDay":       float64(10),
+		"echoMaxLen":          float64(200),
+		"feedbackMaxPerDay":   float64(10),
 	}
 	stored := dlKvJson(app, dlSettingsKey)
 	if sm := dlMap(stored); sm != nil {
@@ -693,16 +693,24 @@ func MigrateLegacyFileRegistry(app *App) int {
 
 // ---- registry protocol ---------------------------------------------------
 
+var dlRegistryMu sync.RWMutex
+
 // dlRegistryOp implements registryOp over the file-backed KV: since there is no
 // Durable Object, the gate operations are performed directly on app.KV.
 func dlRegistryOp(app *App, payload map[string]any) map[string]any {
 	if app == nil || app.KV == nil {
 		return nil
 	}
-	// 登记表整张 map 是读改写，必须串行化，否则并发上传/登记会互相覆盖
-	unlock := lockKVKey(dlKVFiles)
-	defer unlock()
 	op := dlStr(payload["op"])
+	switch op {
+	case "file-get", "file-gets", "unclaimed-list", "file-map", "file-list", "stats", "cfg-get":
+		dlRegistryMu.RLock()
+		defer dlRegistryMu.RUnlock()
+	default:
+		// 登记表整张 map 是读改写，写操作必须串行化，否则并发上传/登记会互相覆盖
+		dlRegistryMu.Lock()
+		defer dlRegistryMu.Unlock()
+	}
 	out := func() map[string]any { return map[string]any{"ok": true} }
 
 	switch op {

@@ -141,6 +141,8 @@ func prRateHit(a *App, key string, windowMs int64, limit int, now int64) bool {
 	if a == nil || a.KV == nil {
 		return false
 	}
+	unlock := lockKVKey(key)
+	defer unlock()
 	rec := riskKvJson(a.KV, key)
 	w := now
 	n := 0
@@ -160,6 +162,8 @@ func prRateFail(a *App, key string, windowMs int64, now int64) int {
 	if a == nil || a.KV == nil {
 		return 0
 	}
+	unlock := lockKVKey(key)
+	defer unlock()
 	rec := riskKvJson(a.KV, key)
 	w := now
 	n := 0
@@ -662,14 +666,9 @@ func prQueueRemove(a *App, code, id string, now int64) {
 }
 
 func prRmcExecSource(c *RequestContext) string {
-	dev := strings.TrimSpace(c.Device)
-	if dev == "" {
-		dev = strings.TrimSpace(c.R.Header.Get("x-csh-device"))
-	}
-	if dev == "" {
-		dev = strings.TrimSpace(c.R.Header.Get("x-csh-did"))
-	}
-	return prSHA(strings.TrimSpace(c.IP) + "|" + dev)[:24]
+	// Only the trusted client IP is used: device headers are client-supplied and
+	// rotating them must not reset the per-source rate limit.
+	return prSHA(strings.TrimSpace(c.IP))[:24]
 }
 
 func (a *App) handleRemoteExec(c *RequestContext) {

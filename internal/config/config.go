@@ -16,12 +16,22 @@ import (
 // Config holds all runtime settings. Values are read from the environment
 // (which is populated from the env file at startup) with defaults applied.
 type Config struct {
-	mu sync.RWMutex
-	m  map[string]string
+	mu  sync.RWMutex
+	m   map[string]string
+	env map[string]string
 }
 
-// New returns an empty Config.
-func New() *Config { return &Config{m: map[string]string{}} }
+// New snapshots the process environment once so hot paths (per-request Cfg.Get)
+// do not pay an os.LookupEnv syscall each time.
+func New() *Config {
+	env := map[string]string{}
+	for _, kv := range os.Environ() {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			env[kv[:i]] = kv[i+1:]
+		}
+	}
+	return &Config{m: map[string]string{}, env: env}
+}
 
 // LoadEnvFile parses a systemd-style env file and stores values that are not
 // already present in the OS environment. Missing files are silently ignored.
@@ -54,7 +64,7 @@ func (c *Config) LoadEnvFile(path string) error {
 		}
 		val := unquote(strings.TrimSpace(line[i+1:]))
 		c.mu.Lock()
-		if _, exists := os.LookupEnv(key); !exists {
+		if _, exists := c.env[key]; !exists {
 			if _, already := c.m[key]; !already {
 				c.m[key] = val
 			}
@@ -97,7 +107,7 @@ func unquote(s string) string {
 
 // Get returns a config value, checking the OS environment first.
 func (c *Config) Get(key, fallback string) string {
-	if v, ok := os.LookupEnv(key); ok {
+	if v, ok := c.env[key]; ok {
 		return v
 	}
 	c.mu.RLock()
