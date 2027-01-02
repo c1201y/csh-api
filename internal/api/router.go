@@ -10,7 +10,7 @@ import (
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Public GitHub contribution routes have their own session and exact-origin CORS.
 	if r.URL.Path == contributionPrefix || strings.HasPrefix(r.URL.Path, contributionPrefix+"/") {
-		configuredContributor().serve(w, r)
+		configuredContributor().serve(w, r, a.claimContributionKeys)
 		return
 	}
 

@@ -336,7 +336,7 @@ func contributionRoute(path string) (name, method, id string) {
 	}
 }
 
-func (c *contributor) serve(w http.ResponseWriter, r *http.Request) {
+func (c *contributor) serve(w http.ResponseWriter, r *http.Request, claimKeys ...func(string)) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -440,6 +440,9 @@ func (c *contributor) serve(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			contributionFailure(w, err)
 			return
+		}
+		if len(claimKeys) > 0 && claimKeys[0] != nil {
+			claimKeys[0](edit.Text)
 		}
 		contributionJSON(w, http.StatusCreated, map[string]string{"url": link})
 	}

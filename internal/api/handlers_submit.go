@@ -176,6 +176,19 @@ type dlPreviewResult struct {
 	value []string
 }
 
+var dlPreviewHosts = map[string]bool{
+	"api.classsoftwarehub.cn": true,
+	"classsoftwarehub.cn": true,
+	"www.classsoftwarehub.cn": true,
+	"submit.132614.xyz": true,
+	"cshapi.132614.xyz": true,
+	"classsoftwarehub.132614.xyz": true,
+	"classsoftwarehub.us.ci": true,
+	"classsoftwarehub.xfane.com": true,
+}
+
+func dlPreviewHostAllowed(host string) bool { return dlPreviewHosts[strings.ToLower(host)] }
+
 func dlNormalizePreviewUrl(raw any) string {
 	s, ok := raw.(string)
 	if !ok {
@@ -189,7 +202,7 @@ func dlNormalizePreviewUrl(raw any) string {
 		return ""
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Host != "api.classsoftwarehub.cn" || u.Path != "/api/preview" {
+	if err != nil || u.Scheme != "https" || !dlPreviewHostAllowed(u.Hostname()) || u.Path != "/api/preview" {
 		return ""
 	}
 	if u.User != nil || u.Fragment != "" {

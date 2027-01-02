@@ -253,6 +253,11 @@ func catalogParse(text, id string) (map[string]any, error) {
 			}
 		}
 	}
+	if v, ok := data["previews"]; ok {
+		if res := dlNormalizePreviews(v); !res.ok {
+			return nil, catalogErr("invalid")
+		}
+	}
 	if v, ok := data["downloads"]; ok {
 		list, ok := v.([]any)
 		if !ok {
